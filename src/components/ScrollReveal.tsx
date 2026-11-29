@@ -1,80 +1,60 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
+import { useScrollReveal } from '../hooks/useScrollReveal';
 
 interface ScrollRevealProps {
   children: ReactNode;
   className?: string;
   delayMs?: number;
+  stagger?: 1 | 2 | 3 | 4;
   direction?: 'up' | 'left' | 'right' | 'scale';
+  immediate?: boolean;
 }
 
 /**
- * Lightweight IntersectionObserver scroll-reveal wrapper using compositor-only
- * `transform` and `opacity` transitions with prefers-reduced-motion fallback.
+ * Lightweight IntersectionObserver scroll-reveal wrapper powered by `useScrollReveal`.
+ * Uses compositor-only `transform` and `opacity` transitions (`500ms`, `cubic-bezier(0.16, 1, 0.3, 1)`)
+ * with immediate fallback when `prefers-reduced-motion: reduce` is enabled.
  */
 export function ScrollReveal({
   children,
   className = '',
   delayMs = 0,
+  stagger,
   direction = 'up',
+  immediate = false,
 }: ScrollRevealProps) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const [visible, setVisible] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true;
-    if (typeof window.IntersectionObserver !== 'function') return true;
-    return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-  });
+  const { ref, isVisible } = useScrollReveal<HTMLDivElement>({ immediate });
 
-  useEffect(() => {
-    if (visible) return;
-    const node = ref.current;
-    if (!node || typeof IntersectionObserver !== 'function') {
-      setVisible(true);
-      return;
-    }
+  const staggerClass = stagger ? `stagger-${stagger}` : '';
 
-    // Reveal immediately if already within or above the viewport on mount
-    const rect = node.getBoundingClientRect();
-    if (rect.top < window.innerHeight * 0.96) {
-      setVisible(true);
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            setVisible(true);
-            observer.disconnect();
-            break;
-          }
-        }
-      },
-      {
-        threshold: 0.08,
-        rootMargin: '0px 0px -32px 0px',
-      }
+  if (direction === 'up') {
+    return (
+      <div
+        ref={ref}
+        style={!stagger && delayMs > 0 ? { transitionDelay: `${delayMs}ms` } : undefined}
+        className={`reveal-up ${isVisible ? 'is-visible' : ''} ${staggerClass} ${className}`.trim()}
+      >
+        {children}
+      </div>
     );
-
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [visible]);
+  }
 
   const hiddenTransform =
     direction === 'left'
-      ? '-translate-x-5'
+      ? '-translate-x-4'
       : direction === 'right'
-      ? 'translate-x-5'
-      : direction === 'scale'
-      ? 'scale-[0.97]'
-      : 'translate-y-6';
+      ? 'translate-x-4'
+      : 'scale-[0.98]';
 
   return (
     <div
       ref={ref}
-      style={delayMs > 0 ? { transitionDelay: `${delayMs}ms` } : undefined}
-      className={`transition-[opacity,transform] duration-700 ease-out-expo will-change-[opacity,transform] ${
-        visible ? 'opacity-100 translate-x-0 translate-y-0 scale-100' : `opacity-0 ${hiddenTransform}`
-      } ${className}`}
+      style={!stagger && delayMs > 0 ? { transitionDelay: `${delayMs}ms` } : undefined}
+      className={`transition-[opacity,transform] duration-500 ease-out-expo will-change-[opacity,transform] ${
+        isVisible
+          ? 'opacity-100 translate-x-0 translate-y-0 scale-100'
+          : `opacity-0 ${hiddenTransform}`
+      } ${staggerClass} ${className}`.trim()}
     >
       {children}
     </div>

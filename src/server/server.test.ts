@@ -345,23 +345,44 @@ test('Server Phase 0a-0d enforces room tokens, email OTP privacy, webhook-only p
     });
     assert.equal(disputedTicketRes.status, 200);
     const disputedTicketJson = (await disputedTicketRes.json()) as {
-      ticket: { csat_rating: number | null; dispute_reason: string | null };
+      ticket: {
+        client_rating: number | null;
+        client_feedback: string | null;
+        dispute_reason: string | null;
+        disputed_at: string | null;
+      };
     };
-    assert.equal(disputedTicketJson.ticket.csat_rating, null);
+    assert.equal(disputedTicketJson.ticket.client_rating, null);
+    assert.equal(disputedTicketJson.ticket.client_feedback, null);
     assert.equal(
       disputedTicketJson.ticket.dispute_reason,
       'El problema volvió a aparecer tras reiniciar.'
     );
+    assert.ok(disputedTicketJson.ticket.disputed_at);
 
+    // Accepts legacy csat_rating / csat_comment aliases and persists unified client_rating / client_feedback
     const goodCsat = await fetch(`${baseUrl}/api/tickets/${ticketA.id}/csat`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-ticket-token': ticketA.client_session_token,
       },
-      body: JSON.stringify({ resolved: true, rating: 5, comment: 'Excelente servicio' }),
+      body: JSON.stringify({
+        resolved: true,
+        csat_rating: 5,
+        csat_comment: 'Excelente servicio',
+      }),
     });
     assert.equal(goodCsat.status, 200);
+    const ratedTicketRes = await fetch(`${baseUrl}/api/tickets/${ticketA.ticket_code}`, {
+      headers: { 'x-ticket-token': ticketA.client_session_token },
+    });
+    assert.equal(ratedTicketRes.status, 200);
+    const ratedTicketJson = (await ratedTicketRes.json()) as {
+      ticket: { client_rating: number | null; client_feedback: string | null };
+    };
+    assert.equal(ratedTicketJson.ticket.client_rating, 5);
+    assert.equal(ratedTicketJson.ticket.client_feedback, 'Excelente servicio');
 
     // --- Phase 1: Mac ticket creation normalizes Windows category & AI assistant uses Mac steps ---
     const macTicketRes = await fetch(`${baseUrl}/api/tickets`, {
@@ -842,3 +863,1077 @@ test('Server Phase 2 /api/config/business serves single authoritative pricing ov
     srv.kill('SIGTERM');
   }
 });
+
+test('Server ADR-06 /api/payments/capture and /api/payments/void enforce server-side commission count and state idempotency', async () => {
+  const prevPaymentsMode = process.env.PAYMENTS_MODE;
+  process.env.PAYMENTS_MODE = 'sandbox';
+
+  const { createServerApp } = await import('../../server.ts');
+
+  const app = createServerApp({
+    verifyOperatorToken: async (token) => {
+      if (token === 'tok_owner') return { userId: 'user-owner', role: 'owner' };
+      if (token === 'tok_tech') return { userId: 'user-tech', role: 'technician' };
+      return null;
+    },
+  });
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const createTicket = async (email: string, serviceTier: string) => {
+      const res = await fetch(`${baseUrl}/api/tickets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientName: 'Carlos Audit',
+          clientEmail: email,
+          birthDate: '1989-07-15',
+          termsAccepted: true,
+          category: 'Problemas de Wi-Fi o red',
+          osType: 'Windows',
+          serviceTier,
+          billingMode: 'one_time',
+          description: 'Error al conectar red corporativa tras reinicio.',
+          marketingOptIn: false,
+        }),
+      });
+      assert.equal(res.status, 201);
+      return ((await res.json()) as {
+        ticket: { id: string; ticket_code: string; client_session_token: string };
+      }).ticket;
+    };
+
+    const ticketCap = await createTicket('cap.audit@example.com', 'Express $15');
+    const ticketVoid = await createTicket('void.audit@example.com', 'Optimización $29');
+
+    // 1. Capture without valid room token or admin role -> 403
+    const unauthCap = await fetch(`${baseUrl}/api/payments/capture`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticketCode: ticketCap.ticket_code, rating: 5 }),
+    });
+    assert.equal(unauthCap.status, 403);
+
+    // 2. Authorize + mark pending_client_confirmation, then spoof amountUsd: 1 & monthlyResolvedCount: 500
+    // Server must ignore client amountUsd and monthlyResolvedCount -> grossUsd=15, commissionPercent=65
+    const authReadyRes = await fetch(`${baseUrl}/api/payments/sandbox/dispatch-webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': ticketCap.client_session_token,
+      },
+      body: JSON.stringify({
+        ticketCode: ticketCap.ticket_code,
+        action: 'authorize',
+        gateway: 'stripe',
+        markPendingConfirmation: true,
+      }),
+    });
+    assert.equal(authReadyRes.status, 200);
+
+    const capRes1 = await fetch(`${baseUrl}/api/payments/capture`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': ticketCap.client_session_token,
+      },
+      body: JSON.stringify({
+        ticketCode: ticketCap.ticket_code,
+        rating: 5,
+        feedback: 'Resuelto rápido',
+        amountUsd: 1,
+        monthlyResolvedCount: 500,
+      }),
+    });
+    assert.equal(capRes1.status, 200);
+    const capJson1 = (await capRes1.json()) as {
+      success: boolean;
+      alreadyCaptured?: boolean;
+      paymentStatus: string;
+      breakdown: { commissionPercent: number; grossUsd: number };
+    };
+    assert.equal(capJson1.success, true);
+    assert.equal(capJson1.paymentStatus, 'paid');
+    assert.equal(
+      capJson1.breakdown.grossUsd,
+      15,
+      'Spoofed amountUsd from request body must be ignored in favor of authoritative ticket tier price'
+    );
+    assert.equal(
+      capJson1.breakdown.commissionPercent,
+      65,
+      'Spoofed monthlyResolvedCount from request body must not escalate commission tier'
+    );
+
+    // 3. Re-calling capture on an already paid ticket returns idempotent 200 with alreadyCaptured: true
+    const capRes2 = await fetch(`${baseUrl}/api/payments/capture`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': ticketCap.client_session_token,
+      },
+      body: JSON.stringify({
+        ticketCode: ticketCap.ticket_code,
+        rating: 5,
+      }),
+    });
+    assert.equal(capRes2.status, 200);
+    const capJson2 = (await capRes2.json()) as {
+      success: boolean;
+      alreadyCaptured?: boolean;
+    };
+    assert.equal(capJson2.success, true);
+    assert.equal(capJson2.alreadyCaptured, true);
+
+    // 4. Attempting to void an already paid ticket returns 409 Conflict
+    const voidPaidRes = await fetch(`${baseUrl}/api/payments/void`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok_owner',
+      },
+      body: JSON.stringify({
+        ticketCode: ticketCap.ticket_code,
+        resolutionOutcome: 'software_unresolved',
+      }),
+    });
+    assert.equal(voidPaidRes.status, 409);
+
+    // 5. Technician cannot void (403); Owner can void with $0 gateway fee
+    const techVoidRes = await fetch(`${baseUrl}/api/payments/void`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok_tech',
+      },
+      body: JSON.stringify({
+        ticketCode: ticketVoid.ticket_code,
+        resolutionOutcome: 'hardware_fault',
+      }),
+    });
+    assert.equal(techVoidRes.status, 403);
+
+    const voidRes1 = await fetch(`${baseUrl}/api/payments/void`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok_owner',
+      },
+      body: JSON.stringify({
+        ticketCode: ticketVoid.ticket_code,
+        resolutionOutcome: 'hardware_fault',
+      }),
+    });
+    assert.equal(voidRes1.status, 200);
+    const voidJson1 = (await voidRes1.json()) as {
+      success: boolean;
+      paymentStatus: string;
+      gatewayFeeUsd: number;
+    };
+    assert.equal(voidJson1.success, true);
+    assert.equal(voidJson1.paymentStatus, 'voided');
+    assert.equal(voidJson1.gatewayFeeUsd, 0);
+
+    // 6. Re-calling void returns idempotent 200 with alreadyVoided: true
+    const voidRes2 = await fetch(`${baseUrl}/api/payments/void`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok_owner',
+      },
+      body: JSON.stringify({
+        ticketCode: ticketVoid.ticket_code,
+        resolutionOutcome: 'hardware_fault',
+      }),
+    });
+    assert.equal(voidRes2.status, 200);
+    const voidJson2 = (await voidRes2.json()) as {
+      success: boolean;
+      alreadyVoided?: boolean;
+    };
+    assert.equal(voidJson2.success, true);
+    assert.equal(voidJson2.alreadyVoided, true);
+
+    // 7. Attempting to capture a voided ticket returns 409 Conflict
+    const capVoidedRes = await fetch(`${baseUrl}/api/payments/capture`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': ticketVoid.client_session_token,
+      },
+      body: JSON.stringify({
+        ticketCode: ticketVoid.ticket_code,
+        rating: 4,
+      }),
+    });
+    assert.equal(capVoidedRes.status, 409);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (prevPaymentsMode === undefined) delete process.env.PAYMENTS_MODE;
+    else process.env.PAYMENTS_MODE = prevPaymentsMode;
+  }
+});
+
+test('Server GET /api/public/geo-currency detects local currency from CDN country header or Accept-Language', async () => {
+  const { createServerApp } = await import('../../server.ts');
+  const app = createServerApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    // 1. CDN header takes precedence (e.g. Cloud Run / Cloudflare header)
+    const mxRes = await fetch(`${baseUrl}/api/public/geo-currency`, {
+      headers: { 'cf-ipcountry': 'MX', 'accept-language': 'en-US,en;q=0.9' },
+    });
+    assert.equal(mxRes.status, 200);
+    const mxJson = (await mxRes.json()) as {
+      success: boolean;
+      countryCode: string;
+      currencyCode: string;
+      source: string;
+      rates: Record<string, number>;
+    };
+    assert.equal(mxJson.success, true);
+    assert.equal(mxJson.countryCode, 'MX');
+    assert.equal(mxJson.currencyCode, 'MXN');
+    assert.equal(mxJson.source, 'header');
+    assert.ok(mxJson.rates.MXN > 1 && mxJson.rates.USD === 1);
+
+    // 2. Fallback to Accept-Language region tag when no geo-IP header exists
+    const esRes = await fetch(`${baseUrl}/api/public/geo-currency`, {
+      headers: { 'accept-language': 'es-ES,es;q=0.9' },
+    });
+    assert.equal(esRes.status, 200);
+    const esJson = (await esRes.json()) as {
+      countryCode: string;
+      currencyCode: string;
+      source: string;
+    };
+    assert.equal(esJson.countryCode, 'ES');
+    assert.equal(esJson.currencyCode, 'EUR');
+    assert.equal(esJson.source, 'accept-language');
+
+    // 3. Dollarized countries (Ecuador) resolve cleanly to USD
+    const ecRes = await fetch(`${baseUrl}/api/public/geo-currency`, {
+      headers: { 'x-country-code': 'EC' },
+    });
+    assert.equal(ecRes.status, 200);
+    const ecJson = (await ecRes.json()) as {
+      countryCode: string;
+      currencyCode: string;
+    };
+    assert.equal(ecJson.countryCode, 'EC');
+    assert.equal(ecJson.currencyCode, 'USD');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Server GET /api/admin/telemetry enforces owner/admin RBAC and returns Node OS + HTTP + DB telemetry', async () => {
+  const { createServerApp } = await import('../../server.ts');
+  const app = createServerApp({
+    verifyOperatorToken: async (token: string) => {
+      if (token === 'owner-token') return { userId: '00000000-0000-4000-8000-000000000777', role: 'owner' };
+      if (token === 'admin-token') return { userId: '00000000-0000-4000-8000-000000000778', role: 'admin' };
+      if (token === 'tech-token') return { userId: '00000000-0000-4000-8000-000000000779', role: 'technician' };
+      if (token === 'sup-token') return { userId: '00000000-0000-4000-8000-000000000780', role: 'supervisor' };
+      return null;
+    },
+  });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    // 1. Anonymous blocked (401)
+    const anonRes = await fetch(`${baseUrl}/api/admin/telemetry`);
+    assert.equal(anonRes.status, 401);
+
+    // 2. Technician and Supervisor blocked (403)
+    const techRes = await fetch(`${baseUrl}/api/admin/telemetry`, {
+      headers: { Authorization: 'Bearer tech-token' },
+    });
+    assert.equal(techRes.status, 403);
+
+    const supRes = await fetch(`${baseUrl}/api/admin/telemetry`, {
+      headers: { Authorization: 'Bearer sup-token' },
+    });
+    assert.equal(supRes.status, 403);
+
+    // 3. Owner allowed (200) with structured telemetry payload
+    const ownerRes = await fetch(`${baseUrl}/api/admin/telemetry`, {
+      headers: { Authorization: 'Bearer owner-token' },
+    });
+    assert.equal(ownerRes.status, 200);
+    const json = (await ownerRes.json()) as {
+      success: boolean;
+      runtime: { rssMb: number; cpuCores: number; uptimeSeconds: number };
+      http: { totalRequests: number; avgLatencyMs: number };
+      database: { status: string; counts: { tickets: number } };
+    };
+    assert.equal(json.success, true);
+    assert.ok(json.runtime.rssMb > 0);
+    assert.ok(json.runtime.cpuCores >= 1);
+    assert.ok(typeof json.http.totalRequests === 'number');
+    assert.ok(['healthy', 'degraded', 'fallback_local'].includes(json.database.status));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Server POST /api/admin/tickets/:id/reassign enforces handover notes (>=15 chars), RBAC (owner/admin/supervisor/assigned tech) and preserves payment status without double charge', async () => {
+  const { createServerApp } = await import('../../server.ts');
+  const assignedTechId = '00000000-0000-4000-8000-000000000801';
+  const otherTechId = '00000000-0000-4000-8000-000000000802';
+  const supervisorId = '00000000-0000-4000-8000-000000000803';
+  const app = createServerApp({
+    verifyOperatorToken: async (token: string) => {
+      if (token === 'assigned-tech') return { userId: assignedTechId, role: 'technician' };
+      if (token === 'other-tech') return { userId: otherTechId, role: 'technician' };
+      if (token === 'sup-token') return { userId: supervisorId, role: 'supervisor' };
+      if (token === 'admin-token') return { userId: '00000000-0000-4000-8000-000000000804', role: 'admin' };
+      return null;
+    },
+  });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    // 1. Create a ticket in sandbox mode
+    const createRes = await fetch(`${baseUrl}/api/tickets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Cliente Relevo',
+        clientEmail: 'relevo@example.com',
+        birthDate: '1990-05-15',
+        osType: 'Windows',
+        category: 'Pantallazos azules (BSOD)',
+        serviceTier: 'Avanzado $39',
+        billingMode: 'one_time',
+        description: 'Error crítico BSOD al iniciar aplicación contable en Windows 11.',
+        termsAccepted: true,
+        marketingOptIn: false,
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const { ticket } = (await createRes.json()) as {
+      ticket: { id: string; ticket_code: string; client_session_token: string };
+    };
+
+    // 2. Reject short handover notes (<15 chars) -> 400
+    const shortNotesRes = await fetch(`${baseUrl}/api/admin/tickets/${ticket.id}/reassign`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer admin-token',
+      },
+      body: JSON.stringify({
+        nextTechId: otherTechId,
+        nextTechName: 'Ing. Sofía Reyes',
+        handoverNotes: 'Muy corto',
+      }),
+    });
+    assert.equal(shortNotesRes.status, 400);
+
+    // 3. Supervisor assigns ticket to assignedTechId with valid handover notes -> 200
+    const supAssignRes = await fetch(`${baseUrl}/api/admin/tickets/${ticket.id}/reassign`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer sup-token',
+      },
+      body: JSON.stringify({
+        nextTechId: assignedTechId,
+        nextTechName: 'Ing. Carlos Ruiz',
+        nextTechSpecialty: 'Windows & BSOD',
+        handoverNotes: 'Se verificó minidump de BSOD y se escala al especialista Windows nivel 2.',
+      }),
+    });
+    assert.equal(supAssignRes.status, 200);
+
+    // 4. Unassigned technician cannot hijack/reassign -> 403
+    const otherTechRes = await fetch(`${baseUrl}/api/admin/tickets/${ticket.id}/reassign`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer other-tech',
+      },
+      body: JSON.stringify({
+        nextTechId: otherTechId,
+        nextTechName: 'Ing. Sofía Reyes',
+        handoverNotes: 'Intento de reasignación no autorizada desde otro técnico.',
+      }),
+    });
+    assert.equal(otherTechRes.status, 403);
+
+    // 5. Assigned technician escalates to otherTechId with valid handover notes -> 200
+    const escalateRes = await fetch(`${baseUrl}/api/admin/tickets/${ticket.id}/reassign`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer assigned-tech',
+      },
+      body: JSON.stringify({
+        nextTechId: otherTechId,
+        nextTechName: 'Ing. Sofía Reyes',
+        nextTechSpecialty: 'Recuperación de Datos',
+        handoverNotes: 'Se descartó driver de video; se probó SFC y se escala para análisis de kernel.',
+      }),
+    });
+    assert.equal(escalateRes.status, 200);
+    const escalateJson = (await escalateRes.json()) as {
+      success: boolean;
+      nextTechId: string | null;
+      status: string;
+      handoverMessage: { sender_role: string; message: string };
+    };
+    assert.equal(escalateJson.success, true);
+    assert.equal(escalateJson.nextTechId, otherTechId);
+    assert.equal(escalateJson.status, 'in_progress');
+    assert.equal(escalateJson.handoverMessage.sender_role, 'system');
+    assert.match(escalateJson.handoverMessage.message, /análisis de kernel/i);
+
+    // 6. Verify ticket kept original payment_status (no double charge) and updated assignee
+    const fetchTicketRes = await fetch(`${baseUrl}/api/tickets/${ticket.ticket_code}`, {
+      headers: { 'x-ticket-token': ticket.client_session_token },
+    });
+    assert.equal(fetchTicketRes.status, 200);
+    const fetched = (await fetchTicketRes.json()) as {
+      ticket: {
+        payment_status: string;
+        assigned_technician_id: string | null;
+        assigned_technician_name: string | null;
+      };
+    };
+    assert.equal(fetched.ticket.payment_status, 'pending');
+    assert.equal(fetched.ticket.assigned_technician_id, otherTechId);
+    assert.equal(fetched.ticket.assigned_technician_name, 'Ing. Sofía Reyes');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Server Bloque A contingencies: price-adjustment requires client token, hardware-fault voids $0, and pause freezes SLA 24h', async () => {
+  const { createServerApp } = await import('../../server.ts');
+  const techId = '00000000-0000-4000-8000-000000000901';
+  const app = createServerApp({
+    verifyOperatorToken: async (token: string) => {
+      if (token === 'tech-token') return { userId: techId, role: 'technician' };
+      if (token === 'admin-token') return { userId: '00000000-0000-4000-8000-000000000902', role: 'admin' };
+      return null;
+    },
+  });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    // Create Express $15 ticket
+    const createRes = await fetch(`${baseUrl}/api/tickets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Cliente Contingencia',
+        clientEmail: 'contingencia@example.com',
+        birthDate: '1988-03-10',
+        osType: 'Windows',
+        category: 'Problemas de Wi-Fi o red',
+        serviceTier: 'Express $15',
+        billingMode: 'one_time',
+        description: 'Mi laptop pierde conexión Wi-Fi y presenta errores de sistema.',
+        termsAccepted: true,
+        marketingOptIn: false,
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const { ticket } = (await createRes.json()) as {
+      ticket: { id: string; ticket_code: string; client_session_token: string };
+    };
+
+    // 1. Propose price adjustment ($15 -> $29) does NOT unilaterally mutate service_tier
+    const proposeRes = await fetch(`${baseUrl}/api/tickets/${ticket.id}/price-adjustment/propose`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer admin-token',
+      },
+      body: JSON.stringify({
+        proposedTier: 'Optimización $29',
+        justification: 'Se detectó infección por malware que altera el adaptador de red y requiere limpieza completa.',
+      }),
+    });
+    assert.equal(proposeRes.status, 200);
+
+    const beforeApprove = (await (
+      await fetch(`${baseUrl}/api/tickets/${ticket.ticket_code}`, {
+        headers: { 'x-ticket-token': ticket.client_session_token },
+      })
+    ).json()) as { ticket: { service_tier: string; price_adjustment_proposal: { status: string } } };
+    assert.equal(beforeApprove.ticket.service_tier, 'Express $15');
+    assert.equal(beforeApprove.ticket.price_adjustment_proposal.status, 'pending');
+
+    // 2. Responding without valid client room token MUST fail 403
+    const badRespond = await fetch(`${baseUrl}/api/tickets/${ticket.id}/price-adjustment/respond`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision: 'approve' }),
+    });
+    assert.equal(badRespond.status, 403);
+
+    // 3. Explicit client approval updates service_tier to Optimización $29
+    const approveRes = await fetch(`${baseUrl}/api/tickets/${ticket.id}/price-adjustment/respond`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': ticket.client_session_token,
+      },
+      body: JSON.stringify({ decision: 'approve' }),
+    });
+    assert.equal(approveRes.status, 200);
+    const afterApprove = (await (
+      await fetch(`${baseUrl}/api/tickets/${ticket.ticket_code}`, {
+        headers: { 'x-ticket-token': ticket.client_session_token },
+      })
+    ).json()) as { ticket: { service_tier: string; price_adjustment_proposal: { status: string } } };
+    assert.equal(afterApprove.ticket.service_tier, 'Optimización $29');
+    assert.equal(afterApprove.ticket.price_adjustment_proposal.status, 'approved');
+
+    // 4. Pause session due to power/network loss sets paused_connection_lost + 24h reconnect window
+    const pauseRes = await fetch(`${baseUrl}/api/tickets/${ticket.id}/pause`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer admin-token',
+      },
+      body: JSON.stringify({ action: 'pause', reason: 'Corte eléctrico en zona del cliente.' }),
+    });
+    assert.equal(pauseRes.status, 200);
+    const pauseJson = (await pauseRes.json()) as {
+      success: boolean;
+      status: string;
+      reconnect_expires_at: string;
+    };
+    assert.equal(pauseJson.status, 'paused_connection_lost');
+    assert.ok(pauseJson.reconnect_expires_at);
+
+    // 5. Close due to hardware fault voids payment ($0) and generates workshop report
+    const hwRes = await fetch(`${baseUrl}/api/tickets/${ticket.id}/hardware-fault`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer admin-token',
+      },
+      body: JSON.stringify({
+        component: 'Tarjeta Wi-Fi PCIe / placa base',
+        diagnosis: 'El módulo inalámbrico presenta fallo físico de energía y no responde en BIOS ni Windows.',
+        workshopRecommendation: 'Sustituir módulo M.2 Wi-Fi en taller físico.',
+      }),
+    });
+    assert.equal(hwRes.status, 200);
+    const hwJson = (await hwRes.json()) as {
+      success: boolean;
+      status: string;
+      payment_status: string;
+      report: { report_text: string };
+    };
+    assert.equal(hwJson.status, 'closed_hardware_fault');
+    assert.equal(hwJson.payment_status, 'voided');
+    assert.match(hwJson.report.report_text, /INFORME OFICIAL DE DIAGNÓSTICO DE HARDWARE/i);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Danger Zone HTTP: POST /api/admin/system/reset enforces RBAC (401/403), exact phrase (400), production lock (403), and returns clearedTables + immutable auditEntry (200)', async () => {
+  const { createServerApp } = await import('../../server.ts');
+  const app = createServerApp({
+    verifyOperatorToken: async (token) => {
+      if (token === 'tok_owner') {
+        return { userId: '00000000-0000-4000-8000-000000000099', role: 'owner' };
+      }
+      if (token === 'tok_admin') {
+        return { userId: '00000000-0000-4000-8000-000000000098', role: 'admin' };
+      }
+      if (token === 'tok_supervisor') {
+        return { userId: '00000000-0000-4000-8000-000000000097', role: 'supervisor' };
+      }
+      if (token === 'tok_tech') {
+        return { userId: '00000000-0000-4000-8000-000000000096', role: 'technician' };
+      }
+      return null;
+    },
+  });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevLock = process.env.LOCK_PLATFORM_RESET;
+
+  try {
+    // 1. Missing JWT -> 401
+    const unauthRes = await fetch(`${baseUrl}/api/admin/system/reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirmationPhrase: 'LIMPIAR PLATAFORMA' }),
+    });
+    assert.equal(unauthRes.status, 401);
+
+    // 2. Supervisor & Technician -> 403
+    for (const token of ['tok_supervisor', 'tok_tech']) {
+      const deniedRes = await fetch(`${baseUrl}/api/admin/system/reset`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ confirmationPhrase: 'LIMPIAR PLATAFORMA' }),
+      });
+      assert.equal(deniedRes.status, 403);
+    }
+
+    // 3. Owner with non-exact confirmation phrase -> 400
+    const badPhraseRes = await fetch(`${baseUrl}/api/admin/system/reset`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok_owner',
+      },
+      body: JSON.stringify({ confirmationPhrase: 'limpiar plataforma' }),
+    });
+    assert.equal(badPhraseRes.status, 400);
+
+    // 4. Production lock guard blocks reset with 403
+    process.env.NODE_ENV = 'production';
+    process.env.LOCK_PLATFORM_RESET = 'true';
+    const lockedRes = await fetch(`${baseUrl}/api/admin/system/reset`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok_owner',
+      },
+      body: JSON.stringify({ confirmationPhrase: 'LIMPIAR PLATAFORMA' }),
+    });
+    assert.equal(lockedRes.status, 403);
+
+    // 5. Unlocked owner with exact confirmation phrase succeeds with clearedTables + auditEntry
+    process.env.LOCK_PLATFORM_RESET = 'false';
+    const okRes = await fetch(`${baseUrl}/api/admin/system/reset`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok_admin',
+      },
+      body: JSON.stringify({
+        confirmationPhrase: 'LIMPIAR PLATAFORMA',
+        clearStorageKyc: true,
+      }),
+    });
+    assert.equal(okRes.status, 200);
+    const okJson = (await okRes.json()) as {
+      ok: boolean;
+      clearedTables: string[];
+      auditEntry: { action: string; target_ref: string };
+    };
+    assert.equal(okJson.ok, true);
+    assert.ok(okJson.clearedTables.includes('tickets'));
+    assert.ok(okJson.clearedTables.includes('audit_logs'));
+    assert.ok(okJson.clearedTables.includes('storage:kyc-documents'));
+    assert.equal(okJson.auditEntry.action, 'PLATFORM_FULL_RESET');
+    assert.equal(okJson.auditEntry.target_ref, 'SYSTEM+KYC');
+  } finally {
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+    if (prevLock === undefined) delete process.env.LOCK_PLATFORM_RESET;
+    else process.env.LOCK_PLATFORM_RESET = prevLock;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Reconnection Protocol HTTP: heartbeat, trigger-standby, idempotent send-recovery-email, resume, and partial closure sweep', async () => {
+  const { createServerApp } = await import('../../server.ts');
+  const prevResend = process.env.RESEND_API_KEY;
+  delete process.env.RESEND_API_KEY;
+
+  const app = createServerApp({
+    verifyOperatorToken: async (token: string) => {
+      if (token === 'tok_owner_rec') {
+        return {
+          userId: '22222222-2222-4222-8222-222222222201',
+          role: 'owner' as const,
+        };
+      }
+      return null;
+    },
+  });
+
+  const server = app.listen(0);
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    // 1. Create a real ticket in sandbox mode
+    const createRes = await fetch(`${baseUrl}/api/tickets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Carlos Reconexión',
+        clientEmail: 'carlos.rec@example.com',
+        birthDate: '1990-05-10',
+        category: 'Problemas de Wi-Fi o red',
+        osType: 'Windows',
+        serviceTier: 'Express $15',
+        billingMode: 'one_time',
+        description: 'Mi Wi-Fi se desconecta cada 5 minutos al usar Zoom.',
+        termsAccepted: true,
+        marketingOptIn: false,
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const createdJson = (await createRes.json()) as {
+      ticket: { id: string; ticket_code: string; client_session_token: string };
+    };
+    const { ticket_code: code, client_session_token: roomToken } = createdJson.ticket;
+
+    // 2. Heartbeat without valid token -> 403
+    const badHb = await fetch(`${baseUrl}/api/tickets/${code}/heartbeat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'client', clientSessionToken: 'invalid-token' }),
+    });
+    assert.equal(badHb.status, 403);
+
+    // 3. Trigger active standby (in_progress -> reconnecting_standby)
+    const standbyRes = await fetch(`${baseUrl}/api/tickets/${code}/trigger-standby`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok_owner_rec',
+      },
+      body: JSON.stringify({
+        diagnosticSnapshot: { notes: 'Diagnóstico DNS avanzado al 70%' },
+      }),
+    });
+    assert.equal(standbyRes.status, 200);
+    const standbyJson = (await standbyRes.json()) as {
+      ok: boolean;
+      status: string;
+      disconnected_at: string;
+      reconnection_deadline_at: string;
+      recovery_token: string;
+      diagnostic_snapshot: { notes?: string };
+    };
+    assert.equal(standbyJson.ok, true);
+    assert.equal(standbyJson.status, 'reconnecting_standby');
+    assert.ok(standbyJson.disconnected_at);
+    assert.ok(standbyJson.reconnection_deadline_at);
+    assert.ok(standbyJson.recovery_token);
+    assert.equal(standbyJson.diagnostic_snapshot.notes, 'Diagnóstico DNS avanzado al 70%');
+
+    // 4. Client returns within 5 minutes via heartbeat -> auto-resumes to in_progress & increments attempts
+    const hbResumeRes = await fetch(`${baseUrl}/api/tickets/${code}/heartbeat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': roomToken,
+      },
+      body: JSON.stringify({ role: 'client', clientSessionToken: roomToken }),
+    });
+    assert.equal(hbResumeRes.status, 200);
+    const hbResumeJson = (await hbResumeRes.json()) as {
+      ok: boolean;
+      resumed: boolean;
+      status: string;
+      reconnection_attempts: number;
+    };
+    assert.equal(hbResumeJson.ok, true);
+    assert.equal(hbResumeJson.resumed, true);
+    assert.equal(hbResumeJson.status, 'in_progress');
+    assert.equal(hbResumeJson.reconnection_attempts, 1);
+
+    // 5. Trigger standby again, then send recovery email (strictly idempotent + manual_link fallback)
+    const standby2 = await fetch(`${baseUrl}/api/tickets/${code}/trigger-standby`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok_owner_rec',
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(standby2.status, 200);
+
+    const email1 = await fetch(`${baseUrl}/api/tickets/${code}/send-recovery-email`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok_owner_rec',
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(email1.status, 200);
+    const email1Json = (await email1.json()) as {
+      ok: boolean;
+      alreadySent: boolean;
+      emailSent: boolean;
+      emailProvider: string;
+      recoveryUrl: string;
+      status: string;
+    };
+    assert.equal(email1Json.ok, true);
+    assert.equal(email1Json.alreadySent, false);
+    assert.equal(email1Json.emailProvider, 'manual_link');
+    assert.equal(email1Json.status, 'paused_disconnected');
+    assert.ok(email1Json.recoveryUrl.includes(`?recovery_token=${standbyJson.recovery_token}`));
+
+    // Second call must be strictly idempotent
+    const email2 = await fetch(`${baseUrl}/api/tickets/${code}/send-recovery-email`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok_owner_rec',
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(email2.status, 200);
+    const email2Json = (await email2.json()) as { ok: boolean; alreadySent: boolean };
+    assert.equal(email2Json.ok, true);
+    assert.equal(email2Json.alreadySent, true);
+
+    // 6. Resume with invalid recovery_token -> 403
+    const badResume = await fetch(`${baseUrl}/api/tickets/${code}/resume`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recovery_token: '99999999-9999-4999-8999-999999999999' }),
+    });
+    assert.equal(badResume.status, 403);
+
+    // 7. Resume with valid recovery_token -> 200, in_progress, attempts=2, 3-min priority window
+    const okResume = await fetch(`${baseUrl}/api/tickets/${code}/resume`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recovery_token: standbyJson.recovery_token }),
+    });
+    assert.equal(okResume.status, 200);
+    const okResumeJson = (await okResume.json()) as {
+      ok: boolean;
+      status: string;
+      reconnection_attempts: number;
+      priorityReturnUntil: string;
+      clientSessionToken: string;
+    };
+    assert.equal(okResumeJson.ok, true);
+    assert.equal(okResumeJson.status, 'in_progress');
+    assert.equal(okResumeJson.reconnection_attempts, 2);
+    assert.ok(okResumeJson.priorityReturnUntil);
+    assert.equal(okResumeJson.clientSessionToken, roomToken);
+
+    // 8. Reconnection sweep transitions paused ticket past 24h into closed_partial ($0)
+    await fetch(`${baseUrl}/api/tickets/${code}/trigger-standby`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_owner_rec' },
+      body: JSON.stringify({}),
+    });
+    const sweep1 = await fetch(`${baseUrl}/api/internal/reconnection-sweep`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_owner_rec' },
+      body: JSON.stringify({ nowIso: new Date(Date.now() + 10 * 60_000).toISOString() }),
+    });
+    assert.equal(sweep1.status, 200);
+    const sweep1Json = (await sweep1.json()) as { ok: boolean; recoveryEmailsSent: number };
+    assert.equal(sweep1Json.ok, true);
+    assert.equal(sweep1Json.recoveryEmailsSent, 1);
+
+    const sweep2 = await fetch(`${baseUrl}/api/internal/reconnection-sweep`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_owner_rec' },
+      body: JSON.stringify({ nowIso: new Date(Date.now() + 26 * 60 * 60_000).toISOString() }),
+    });
+    assert.equal(sweep2.status, 200);
+    const sweep2Json = (await sweep2.json()) as { ok: boolean; partialClosures: number };
+    assert.equal(sweep2Json.ok, true);
+    assert.equal(sweep2Json.partialClosures, 1);
+  } finally {
+    if (prevResend === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = prevResend;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Fase 0: /api/payments/capture rejects unpersisted/unconfirmed/expired pre-auth and /api/tickets/RS-N+1 without token returns 403', async () => {
+  const prevPaymentsMode = process.env.PAYMENTS_MODE;
+  process.env.PAYMENTS_MODE = 'sandbox';
+
+  const { createServerApp } = await import('../../server.ts');
+  const app = createServerApp({
+    verifyOperatorToken: async (token) => {
+      if (token === 'tok_owner_f0') return { userId: '00000000-0000-4000-8000-000000000901', role: 'owner' };
+      return null;
+    },
+  });
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const createTicket = async (email: string) => {
+      const res = await fetch(`${baseUrl}/api/tickets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientName: 'Fase 0 Audit',
+          clientEmail: email,
+          birthDate: '1990-02-10',
+          termsAccepted: true,
+          category: 'Problemas de Wi-Fi o red',
+          osType: 'Windows',
+          serviceTier: 'Express $15',
+          billingMode: 'one_time',
+          description: 'Verificación estricta de acceso a sala y preautorización.',
+          marketingOptIn: false,
+        }),
+      });
+      assert.equal(res.status, 201);
+      return ((await res.json()) as {
+        ticket: { id: string; ticket_code: string; client_session_token: string };
+      }).ticket;
+    };
+
+    const ticketActive = await createTicket('fase0.active@example.com');
+    const ticketExpired = await createTicket('fase0.expired@example.com');
+
+    // 1. Accessing existing ticket or RS-N+1 without room token must return 403
+    const existingNoToken = await fetch(`${baseUrl}/api/tickets/${ticketActive.ticket_code}`);
+    assert.equal(existingNoToken.status, 403);
+
+    const numMatch = /^RS-(\d+)$/.exec(ticketActive.ticket_code);
+    const sequentialNext = numMatch ? `RS-${Number(numMatch[1]) + 1}` : 'RS-999999';
+    const nextNoToken = await fetch(`${baseUrl}/api/tickets/${sequentialNext}`);
+    assert.equal(nextNoToken.status, 403, '/sesion/RS-N+1 sin token debe devolver 403');
+
+    // 2. Capture without persisted ticket is rejected even with valid-length token or admin role
+    const noTicketClient = await fetch(`${baseUrl}/api/payments/capture`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': 'a'.repeat(64),
+      },
+      body: JSON.stringify({ ticketCode: 'RS-999999', rating: 5, amountUsd: 1 }),
+    });
+    assert.equal(noTicketClient.status, 403);
+
+    const noTicketAdmin = await fetch(`${baseUrl}/api/payments/capture`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok_owner_f0',
+      },
+      body: JSON.stringify({ ticketCode: 'RS-999999', amountUsd: 1 }),
+    });
+    assert.equal(noTicketAdmin.status, 404);
+
+    // 3. Pending ticket (no pre-auth) rejected with 409
+    const pendingCap = await fetch(`${baseUrl}/api/payments/capture`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': ticketActive.client_session_token,
+      },
+      body: JSON.stringify({ ticketCode: ticketActive.ticket_code, rating: 5, amountUsd: 1 }),
+    });
+    assert.equal(pendingCap.status, 409);
+
+    // 4. Authorized ticket WITHOUT resolution confirmation rejected with 409
+    const authOnlyRes = await fetch(`${baseUrl}/api/payments/sandbox/dispatch-webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': ticketActive.client_session_token,
+      },
+      body: JSON.stringify({
+        ticketCode: ticketActive.ticket_code,
+        action: 'authorize',
+        gateway: 'stripe',
+        markPendingConfirmation: false,
+      }),
+    });
+    assert.equal(authOnlyRes.status, 200);
+
+    const unconfirmedCap = await fetch(`${baseUrl}/api/payments/capture`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': ticketActive.client_session_token,
+      },
+      body: JSON.stringify({ ticketCode: ticketActive.ticket_code, rating: 5 }),
+    });
+    assert.equal(unconfirmedCap.status, 409);
+
+    // 5. Expired PayPal pre-auth (>72h honor window) rejected with 409
+    const expiredAuthRes = await fetch(`${baseUrl}/api/payments/sandbox/dispatch-webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': ticketExpired.client_session_token,
+      },
+      body: JSON.stringify({
+        ticketCode: ticketExpired.ticket_code,
+        action: 'authorize',
+        gateway: 'paypal',
+        authorizedAt: new Date(Date.now() - 80 * 3600 * 1000).toISOString(),
+        markPendingConfirmation: true,
+      }),
+    });
+    assert.equal(expiredAuthRes.status, 200);
+
+    const expiredCap = await fetch(`${baseUrl}/api/payments/capture`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': ticketExpired.client_session_token,
+      },
+      body: JSON.stringify({ ticketCode: ticketExpired.ticket_code, rating: 5 }),
+    });
+    assert.equal(expiredCap.status, 409);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (prevPaymentsMode === undefined) delete process.env.PAYMENTS_MODE;
+    else process.env.PAYMENTS_MODE = prevPaymentsMode;
+  }
+});
+
+
+

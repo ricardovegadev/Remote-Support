@@ -152,7 +152,7 @@ export function DashboardOverview({
   const sortedTickets = sortTicketsByUrgencyAndSla(filteredTickets);
   const recentTickets = sortedTickets.slice(0, 6);
 
-  const isDemoData = !supabaseConfigured;
+  const isDemoData = !import.meta.env.PROD && !supabaseConfigured;
 
   return (
     <div data-testid="dashboard-overview" className="space-y-6">
@@ -592,6 +592,8 @@ export function DashboardOverview({
               <p className="text-[12px] text-[#047857] mt-0.5">
                 {supabaseConfigured
                   ? 'Conectado a Supabase Realtime y Gemini AI'
+                  : import.meta.env.PROD
+                  ? 'Sin conexión a Supabase · Gemini AI'
                   : 'Datos DEMO locales (sin Supabase) · Gemini AI'}
               </p>
             </div>

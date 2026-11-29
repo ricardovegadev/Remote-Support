@@ -7,7 +7,10 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  Copy,
+  Cpu,
   CreditCard,
+  DollarSign,
   Download,
   ExternalLink,
   HardDriveDownload,
@@ -16,6 +19,7 @@ import {
   Lock,
   MonitorCheck,
   OctagonX,
+  PauseCircle,
   Printer,
   Receipt,
   Share2,
@@ -23,7 +27,11 @@ import {
   Star,
   Trash2,
   UserCheck,
+  WifiOff,
+  X,
 } from 'lucide-react';
+import { useCurrency } from '../context/CurrencyContext';
+import { trackBehaviorEvent } from '../utils/analyticsTracker';
 import type {
   AgentInstallType,
   SupportTicket,
@@ -36,6 +44,7 @@ import {
   formatRustDeskId,
   getAgentDownloadMeta,
   getClientRatingLabel,
+  getClosureActionButtonClasses,
   getPaymentStatusLabel,
   getRustDeskInstallerUrl,
   getServiceTierPriceUsd,
@@ -45,7 +54,6 @@ import {
 } from '../utils/ticketLogic';
 import { TicketChatPanel } from './TicketChatPanel';
 import { ResolutionFeedbackCard } from './ResolutionFeedbackCard';
-import { ConnectionTimeline } from './ConnectionTimeline';
 import type { LegalDocTab } from './LegalDocsModal';
 import {
   CardNetworkBadges,
@@ -57,6 +65,10 @@ import {
 import { getConfiguredTierPriceUsd } from '../config/businessConfig';
 import { useBusinessConfig } from '../hooks/useBusinessConfig';
 import { supportAdapter } from '../services/supportAdapter';
+import {
+  CLIENT_HEARTBEAT_INTERVAL_MS,
+  formatCountdownMmSs,
+} from '../utils/reconnectionLogic';
 
 interface ConnectionRoomProps {
   ticket: SupportTicket;
@@ -79,11 +91,18 @@ interface ConnectionRoomProps {
     ticketId: string,
     feedback: string
   ) => Promise<boolean | void>;
+  onRespondPriceAdjustment?: (
+    ticketId: string,
+    decision: 'approve' | 'reject'
+  ) => Promise<{ ok: boolean; error?: string }>;
   onSendClientMessage: (ticketId: string, messageText: string) => Promise<void>;
   onResetToNewTicket: () => void;
   onOpenLegalDoc?: (tab: LegalDocTab) => void;
   onExportClientData?: (ticketId: string, verifiedExportPayload?: unknown) => void;
   onAnonymizeClientData?: (ticketId: string, anonymizedAt?: string) => Promise<boolean | void>;
+  recoveryResumedNotice?: string | null;
+  onDismissRecoveryNotice?: () => void;
+  onTicketHeartbeatUpdate?: (ticketId: string, patch: Partial<SupportTicket>) => void;
 }
 
 function isEmbeddedInIframe(): boolean {
@@ -105,11 +124,15 @@ export function ConnectionRoom({
   onConfirmPayment,
   onConfirmClientResolution,
   onReportProblemPersists,
+  onRespondPriceAdjustment,
   onSendClientMessage,
   onResetToNewTicket,
   onOpenLegalDoc,
   onExportClientData,
   onAnonymizeClientData,
+  recoveryResumedNotice,
+  onDismissRecoveryNotice,
+  onTicketHeartbeatUpdate,
 }: ConnectionRoomProps) {
   const [rustdeskInput, setRustdeskInput] = useState(
     ticket.rustdesk_id ? formatRustDeskId(ticket.rustdesk_id) : ''
@@ -131,6 +154,157 @@ export function ConnectionRoom({
   const [idError, setIdError] = useState<string | null>(null);
   const [idSavedNotice, setIdSavedNotice] = useState(false);
   const [isSavingRustDeskId, setIsSavingRustDeskId] = useState(false);
+  const [isBrowserOnline, setIsBrowserOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [localResumedBanner, setLocalResumedBanner] = useState<string | null>(null);
+  const [standbyNowMs, setStandbyNowMs] = useState<number>(() => Date.now());
+  const [isRespondingAdjustment, setIsRespondingAdjustment] = useState(false);
+  const [adjustmentNotice, setAdjustmentNotice] = useState<string | null>(null);
+  const [adjustmentError, setAdjustmentError] = useState<string | null>(null);
+  const [copiedReconnectLink, setCopiedReconnectLink] = useState(false);
+  const [showPlanBPanel, setShowPlanBPanel] = useState(false);
+
+  const effectiveRoomToken =
+    ticket.client_session_token || supportAdapter.getRoomToken(ticket.ticket_code) || '';
+
+  const sendClientHeartbeat = async () => {
+    if (typeof window === 'undefined' || !navigator.onLine) return;
+    if (!effectiveRoomToken) return;
+    if (ticket.status !== 'in_progress' && ticket.status !== 'reconnecting_standby') return;
+    try {
+      const latestMsg = messages.length > 0 ? messages[messages.length - 1]?.message ?? null : null;
+      const response = await fetch(
+        `/api/tickets/${encodeURIComponent(ticket.ticket_code)}/heartbeat`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-ticket-token': effectiveRoomToken,
+          },
+          body: JSON.stringify({
+            role: 'client',
+            clientSessionToken: effectiveRoomToken,
+            diagnosticSnapshot: {
+              rustdesk_id: ticket.rustdesk_id ?? null,
+              os_type: ticket.os_type,
+              category: ticket.category,
+              message_count: messages.length,
+              last_message_preview: latestMsg ? latestMsg.slice(0, 200) : null,
+            },
+          }),
+        }
+      );
+      if (!response.ok) return;
+      const data = (await response.json()) as {
+        ok?: boolean;
+        resumed?: boolean;
+        status?: SupportTicket['status'];
+        reconnection_attempts?: number;
+        diagnostic_snapshot?: SupportTicket['diagnostic_snapshot'];
+      };
+      if (data.ok && data.resumed) {
+        setLocalResumedBanner(
+          'Conexión restablecida automáticamente. Tu historial y diagnóstico siguen intactos y se notificó al especialista.'
+        );
+        onTicketHeartbeatUpdate?.(ticket.id, {
+          status: 'in_progress',
+          disconnected_at: null,
+          reconnection_deadline_at: null,
+          paused_at: null,
+          pause_reason: null,
+          reconnection_attempts: data.reconnection_attempts ?? (ticket.reconnection_attempts ?? 0) + 1,
+          diagnostic_snapshot: data.diagnostic_snapshot ?? ticket.diagnostic_snapshot,
+        });
+      } else if (data.ok && data.status === 'paused_disconnected') {
+        onTicketHeartbeatUpdate?.(ticket.id, {
+          status: 'paused_disconnected',
+        });
+      }
+    } catch {
+      // Silencioso en caso de microcorte de red; el siguiente ciclo reintentará
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => {
+      setIsBrowserOnline(true);
+      void sendClientHeartbeat();
+    };
+    const handleOffline = () => {
+      setIsBrowserOnline(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [ticket.id, ticket.ticket_code, ticket.status, effectiveRoomToken, messages.length]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (ticket.status !== 'in_progress' && ticket.status !== 'reconnecting_standby') return;
+    if (!effectiveRoomToken) return;
+    void sendClientHeartbeat();
+    const timer = window.setInterval(() => {
+      void sendClientHeartbeat();
+    }, CLIENT_HEARTBEAT_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [ticket.id, ticket.ticket_code, ticket.status, effectiveRoomToken]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (ticket.status !== 'reconnecting_standby') return;
+    setStandbyNowMs(Date.now());
+    const tick = window.setInterval(() => setStandbyNowMs(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, [ticket.status, ticket.reconnection_deadline_at]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const recoveryTokenParam = params.get('recovery_token')?.trim();
+    if (!recoveryTokenParam) return;
+    params.delete('recovery_token');
+    const nextSearch = params.toString();
+    const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+    window.history.replaceState(window.history.state, '', nextUrl);
+    void (async () => {
+      try {
+        const res = await fetch(
+          `/api/tickets/${encodeURIComponent(ticket.ticket_code)}/resume`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ recovery_token: recoveryTokenParam }),
+          }
+        );
+        const json = (await res.json()) as {
+          ok?: boolean;
+          reconnection_attempts?: number;
+          diagnostic_snapshot?: SupportTicket['diagnostic_snapshot'];
+        };
+        if (res.ok && json.ok) {
+          setLocalResumedBanner(
+            'Tu sesión se reanudó correctamente desde el enlace de recuperación. Restauramos tu historial de chat y notificamos al especialista.'
+          );
+          onTicketHeartbeatUpdate?.(ticket.id, {
+            status: 'in_progress',
+            disconnected_at: null,
+            reconnection_deadline_at: null,
+            paused_at: null,
+            pause_reason: null,
+            reconnection_attempts: json.reconnection_attempts ?? (ticket.reconnection_attempts ?? 0) + 1,
+            diagnostic_snapshot: json.diagnostic_snapshot ?? ticket.diagnostic_snapshot,
+          });
+        }
+      } catch {
+        // Error silencioso si la red aún se estabiliza
+      }
+    })();
+  }, [ticket.id, ticket.ticket_code]);
 
   useEffect(() => {
     if (ticket.rustdesk_id) {
@@ -138,6 +312,37 @@ export function ConnectionRoom({
     }
     setConsentChecked(ticket.consent_accepted);
   }, [ticket.id, ticket.rustdesk_id, ticket.consent_accepted]);
+
+  const handleDownloadHardwareReport = () => {
+    const reportText =
+      ticket.hardware_diagnosis_report?.report_text ||
+      ticket.resolution_notes ||
+      `INFORME OFICIAL DE DIAGNÓSTICO DE HARDWARE · ${ticket.ticket_code}`;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const blob = new Blob([reportText], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `Informe-Hardware-${ticket.ticket_code}.txt`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(() => URL.revokeObjectURL(url), 500);
+  };
+
+  const handleCopyReconnectUrl = async () => {
+    const reconnectUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}/sesion/${ticket.ticket_code}`
+        : `/sesion/${ticket.ticket_code}`;
+    try {
+      await navigator.clipboard.writeText(reconnectUrl);
+    } catch {
+      // Clipboard fallback ignored
+    }
+    setCopiedReconnectLink(true);
+    window.setTimeout(() => setCopiedReconnectLink(false), 2500);
+  };
 
   const tempAgentMeta = getAgentDownloadMeta(ticket.os_type, 'temporary');
   const installedAgentMeta = getAgentDownloadMeta(ticket.os_type, 'installed');
@@ -156,6 +361,7 @@ export function ConnectionRoom({
     installerEnv
   );
   const businessConfig = useBusinessConfig();
+  const { formatPrice } = useCurrency();
   const tierPrice =
     getConfiguredTierPriceUsd(
       ticket.service_tier,
@@ -199,23 +405,53 @@ export function ConnectionRoom({
   const isPaymentSecured =
     ticket.payment_status === 'authorized' || ticket.payment_status === 'paid';
 
+  const [alreadyHasRustDesk, setAlreadyHasRustDesk] = useState(false);
+
+  const isStep1Done = isPaymentSecured;
+  const isStep2Locked = !isPaymentSecured;
+  const isStep3Locked = !isPaymentSecured;
+  const isStep2Done = Boolean(
+    isPaymentSecured &&
+      (ticket.agent_downloaded || ticket.rustdesk_id || alreadyHasRustDesk)
+  );
+  const isStep3Done = Boolean(
+    isPaymentSecured && ticket.rustdesk_id && ticket.consent_accepted
+  );
+
   type RoomStepKey = 'pay' | 'download' | 'link';
-  const currentActiveStep: RoomStepKey =
-    !isPaymentSecured
-      ? 'pay'
-      : !ticket.agent_downloaded && !ticket.rustdesk_id
-      ? 'download'
-      : 'link';
+  const currentActiveStep: RoomStepKey = !isPaymentSecured
+    ? 'pay'
+    : !isStep2Done
+    ? 'download'
+    : 'link';
 
   const [expandedStep, setExpandedStep] = useState<RoomStepKey>(currentActiveStep);
   const prevAutoStepRef = useRef<RoomStepKey>(currentActiveStep);
 
   useEffect(() => {
+    if (!isPaymentSecured && expandedStep !== 'pay') {
+      setExpandedStep('pay');
+      prevAutoStepRef.current = 'pay';
+      return;
+    }
     if (prevAutoStepRef.current !== currentActiveStep) {
       prevAutoStepRef.current = currentActiveStep;
       setExpandedStep(currentActiveStep);
     }
-  }, [currentActiveStep]);
+  }, [currentActiveStep, isPaymentSecured, expandedStep]);
+
+  const handleSelectStep = (step: RoomStepKey) => {
+    if (!isPaymentSecured && step !== 'pay') return;
+    setExpandedStep(step);
+  };
+
+  const fullAiDiagnosisText = (
+    ticket.ai_diagnosis?.preDiagnosis &&
+    ticket.ai_diagnosis.preDiagnosis.trim().length >
+      (ticket.ai_diagnosis_summary?.trim().length ?? 0)
+      ? ticket.ai_diagnosis.preDiagnosis
+      : ticket.ai_diagnosis_summary ?? ''
+  ).trim();
 
   const isSessionActiveBarVisible =
     ticket.status !== 'resolved' &&
@@ -537,6 +773,13 @@ export function ConnectionRoom({
         }
         setPendingExternalCheckout(null);
         await onConfirmPayment(ticket.id);
+        trackBehaviorEvent({
+          route: `/sesion/${ticket.ticket_code}`,
+          eventType: 'payment_confirmed',
+          elementId: 'payment-confirmed-stripe',
+          elementLabel: `Pago Confirmado (${pendingExternalCheckout.methodLabel})`,
+          metadata: { serviceTier: ticket.service_tier },
+        });
         setPaymentSuccessNotice(
           `Pago verificado por webhook con ${pendingExternalCheckout.methodLabel}. Tu Sala de Conexión ya está habilitada.`
         );
@@ -610,6 +853,13 @@ export function ConnectionRoom({
     method: 'google_pay' | 'paypal' | 'stripe',
     isDirectCard = false
   ) => {
+    trackBehaviorEvent({
+      route: `/sesion/${ticket.ticket_code}`,
+      eventType: 'checkout_start',
+      elementId: `checkout-${isDirectCard ? 'card' : method}`,
+      elementLabel: `Checkout ${isDirectCard ? 'Tarjeta (Stripe)' : method.toUpperCase()}`,
+      metadata: { serviceTier: ticket.service_tier },
+    });
     setIsProcessingPayment(true);
     setProcessingMethod(isDirectCard ? 'card' : method);
     setPaymentError(null);
@@ -860,7 +1110,7 @@ export function ConnectionRoom({
     <section
       aria-labelledby="connection-room-heading"
       data-testid="connection-room"
-      className="py-10 sm:py-12 bg-[#F8FAFC] min-h-[calc(100vh-12rem)]"
+      className="pt-20 sm:pt-24 pb-12 bg-[#F8FAFC] min-h-[calc(100vh-12rem)]"
     >
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
         {persistenceError && (
@@ -923,8 +1173,352 @@ export function ConnectionRoom({
           </div>
         </div>
 
+        {/* Banner verde de reanudación exitosa desde correo o reconexión automática */}
+        {(recoveryResumedNotice || localResumedBanner) && (
+          <div
+            role="status"
+            data-testid="room-recovery-resumed-banner"
+            className="rounded-xl bg-emerald-50 border border-emerald-300 p-4 flex items-start justify-between gap-3 text-xs text-emerald-950 shadow-xs"
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-0.5 min-w-0">
+                <p className="font-bold text-emerald-950">Sesión reanudada y especialista notificado</p>
+                <p className="text-emerald-900 leading-relaxed break-words">
+                  {recoveryResumedNotice || localResumedBanner}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setLocalResumedBanner(null);
+                onDismissRecoveryNotice?.();
+              }}
+              aria-label="Cerrar aviso de reconexión"
+              className="rounded-lg p-1 text-emerald-700 hover:bg-emerald-100 shrink-0 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        {/* Detección local de interrupción de red del navegador */}
+        {!isBrowserOnline && (
+          <div
+            role="status"
+            data-testid="room-offline-banner"
+            className="rounded-xl bg-amber-50 border border-amber-300 p-4 flex items-start gap-3 text-xs text-amber-950"
+          >
+            <WifiOff className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-1 min-w-0">
+              <p className="font-bold">
+                Detectamos una interrupción en tu conexión. Tu diagnóstico y chat están guardados; reconectando automáticamente...
+              </p>
+              <p className="text-amber-900 leading-relaxed break-words">
+                No vuelvas a pagar ni cierres esta pestaña: tu sala{' '}
+                <span className="font-mono font-semibold">/sesion/{ticket.ticket_code}</span>{' '}
+                retomará la sesión en cuanto regrese internet. Si tarda más de 5 minutos, te enviaremos un enlace directo por correo.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Espera Activa (5 minutos) tras desconexión detectada en servidor */}
+        {ticket.status === 'reconnecting_standby' && (
+          <section
+            role="status"
+            data-testid="reconnecting-standby-banner"
+            className="rounded-2xl bg-amber-50 border-2 border-amber-400 p-5 space-y-2.5 text-xs text-amber-950 shadow-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-200 text-amber-950 text-[11px] font-bold">
+                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Espera activa · Reconectando automáticamente</span>
+              </span>
+              {ticket.reconnection_deadline_at && (
+                <span className="font-mono font-bold text-xs px-2.5 py-0.5 rounded-full bg-white border border-amber-300 text-amber-950 tabular-nums">
+                  Tiempo restante: {formatCountdownMmSs(ticket.reconnection_deadline_at, standbyNowMs).label}
+                </span>
+              )}
+            </div>
+            <p className="text-amber-900 leading-relaxed">
+              Detectamos una interrupción en tu conexión. Tu diagnóstico y chat están guardados y tu especialista permanece en espera activa sin cargos adicionales.
+            </p>
+          </section>
+        )}
+
+        {/* Sesión pausada por desconexión (> 5 min con correo automático o pausa manual 24h sin doble cobro) */}
+        {(ticket.status === 'paused_disconnected' || ticket.status === 'paused_connection_lost') && (
+          <section
+            data-testid="paused-connection-banner"
+            className="rounded-2xl bg-amber-50/90 border-2 border-amber-400 p-5 space-y-3 text-xs text-amber-950 shadow-xs"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-200 text-amber-950 text-[11px] font-bold">
+                    <PauseCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {ticket.status === 'paused_disconnected'
+                        ? 'Sesión en pausa · Enlace de recuperación enviado'
+                        : 'Sesión pausada · Reloj SLA congelado'}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-white border border-amber-300 text-amber-900 text-[11px] font-semibold">
+                    Sin doble cobro · 24 horas para retomar
+                  </span>
+                </div>
+                <h2 className="text-sm sm:text-base font-bold text-[#0B1528] pt-1">
+                  Tu asistencia quedó en pausa segura por interrupción de conexión
+                </h2>
+                <p className="text-amber-900 leading-relaxed break-words">
+                  {ticket.pause_reason ||
+                    'Congelamos el reloj SLA y tu pre-autorización de pago. Cuando recuperes conexión, abre el enlace de recuperación enviado a tu correo y tu especialista retomará el soporte exactamente donde quedó.'}
+                </p>
+                {ticket.reconnect_expires_at && (
+                  <p className="text-[11px] font-semibold text-amber-950">
+                    Ventana de reconexión garantizada hasta:{' '}
+                    {new Date(ticket.reconnect_expires_at).toLocaleString('es-EC', {
+                      dateStyle: 'medium',
+                      timeStyle: 'short',
+                    })}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopyReconnectUrl()}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-amber-300 hover:bg-amber-100 text-[#0B1528] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
+                <span>
+                  {copiedReconnectLink
+                    ? '¡Enlace copiado!'
+                    : `Copiar enlace /sesion/${ticket.ticket_code}`}
+                </span>
+              </button>
+            </div>
+          </section>
+        )}
+
+        {/* Cierre parcial tras superar 24h sin reconexión ($0) */}
+        {ticket.status === 'closed_partial' && (
+          <section
+            data-testid="closed-partial-banner"
+            className="rounded-2xl bg-slate-50 border border-slate-300 p-5 space-y-2 text-xs text-slate-800 shadow-xs"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-800 text-[11px] font-bold">
+                <span>Cierre parcial · Pre-autorización anulada ($0 USD)</span>
+              </span>
+            </div>
+            <p className="font-semibold text-[#0B1528]">
+              La ventana de recuperación de 24 horas venció sin reconexión. No se realizó ningún cobro.
+            </p>
+            {ticket.resolution_notes && (
+              <pre className="whitespace-pre-wrap break-words font-sans text-[11px] text-slate-700 bg-white border border-slate-200 rounded-xl p-3">
+                {ticket.resolution_notes}
+              </pre>
+            )}
+          </section>
+        )}
+
+        {/* Escenario 1: Propuesta de ajuste de tarifa con autorización explícita del cliente */}
+        {ticket.price_adjustment_proposal?.status === 'pending' && (
+          <section
+            aria-labelledby="price-adjustment-card-heading"
+            data-testid="client-price-adjustment-card"
+            className="rounded-2xl bg-white border-2 border-[#2563EB] shadow-md p-5 sm:p-6 space-y-4"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="space-y-1.5">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-[#1D4ED8] text-[11px] font-bold">
+                  <DollarSign className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Propuesta de ajuste de tarifa · Requiere tu autorización</span>
+                </span>
+                <h2
+                  id="price-adjustment-card-heading"
+                  className="text-base sm:text-lg font-bold text-[#0B1528]"
+                >
+                  Tu especialista propone cambiar de {ticket.price_adjustment_proposal.current_tier} a{' '}
+                  {ticket.price_adjustment_proposal.proposed_tier}
+                </h2>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  <strong>Justificación técnica:</strong>{' '}
+                  {ticket.price_adjustment_proposal.justification}
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Ningún cambio de tarifa se aplica sin tu aprobación expresa. Si prefieres mantener tu plan original, haz clic en «Mantener plan actual / Cancelar».
+                </p>
+              </div>
+              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 px-3.5 py-2.5 text-right shrink-0">
+                <p className="text-[11px] text-slate-500">Nueva tarifa propuesta</p>
+                <p className="text-lg font-bold text-[#0B1528] tabular-nums">
+                  USD ${ticket.price_adjustment_proposal.proposed_price_usd}.00
+                </p>
+                <p className="text-[11px] text-[#2563EB] font-semibold tabular-nums">
+                  +${ticket.price_adjustment_proposal.difference_usd} USD vs. actual
+                </p>
+              </div>
+            </div>
+
+            {adjustmentError && (
+              <p role="alert" className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                {adjustmentError}
+              </p>
+            )}
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                disabled={isRespondingAdjustment || !onRespondPriceAdjustment}
+                data-testid="reject-price-adjustment-btn"
+                onClick={async () => {
+                  if (!onRespondPriceAdjustment) return;
+                  setIsRespondingAdjustment(true);
+                  setAdjustmentError(null);
+                  try {
+                    const res = await onRespondPriceAdjustment(ticket.id, 'reject');
+                    if (!res.ok) {
+                      setAdjustmentError(res.error ?? 'No se pudo registrar tu decisión.');
+                    } else {
+                      setAdjustmentNotice(
+                        `Mantuviste tu plan actual (${ticket.service_tier}) sin cambios de tarifa.`
+                      );
+                    }
+                  } finally {
+                    setIsRespondingAdjustment(false);
+                  }
+                }}
+                className="min-h-[44px] px-4 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-xl transition-colors cursor-pointer disabled:opacity-60"
+              >
+                Mantener plan actual / Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isRespondingAdjustment || !onRespondPriceAdjustment}
+                data-testid="approve-price-adjustment-btn"
+                onClick={async () => {
+                  if (!onRespondPriceAdjustment) return;
+                  setIsRespondingAdjustment(true);
+                  setAdjustmentError(null);
+                  try {
+                    const res = await onRespondPriceAdjustment(ticket.id, 'approve');
+                    if (!res.ok) {
+                      setAdjustmentError(res.error ?? 'No se pudo autorizar el ajuste.');
+                    } else {
+                      setAdjustmentNotice(
+                        `Autorizaste la actualización a ${ticket.price_adjustment_proposal?.proposed_tier}. Tu especialista continuará con la reparación avanzada.`
+                      );
+                    }
+                  } finally {
+                    setIsRespondingAdjustment(false);
+                  }
+                }}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 text-xs font-semibold text-white bg-[#10B981] hover:bg-emerald-600 rounded-xl shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {isRespondingAdjustment ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                )}
+                <span>Autorizar nueva tarifa</span>
+              </button>
+            </div>
+          </section>
+        )}
+
+        {adjustmentNotice && (
+          <div
+            role="status"
+            className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 text-xs text-emerald-950 font-medium"
+          >
+            {adjustmentNotice}
+          </div>
+        )}
+
+        {/* Escenario 5: Informe Oficial de Diagnóstico de Hardware ($0 auto-void) */}
+        {ticket.status === 'closed_hardware_fault' && (
+          <section
+            aria-labelledby="hardware-fault-report-heading"
+            data-testid="hardware-diagnosis-report-card"
+            className="rounded-2xl bg-white border-2 border-rose-300 shadow-md p-5 sm:p-6 space-y-4"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[11px] font-bold">
+                    <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Fallo Físico de Hardware Confirmado</span>
+                  </span>
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                    Cobro $0.00 USD · Pre-autorización anulada
+                  </span>
+                </div>
+                <h2
+                  id="hardware-fault-report-heading"
+                  className="text-base sm:text-lg font-bold text-[#0B1528] pt-1"
+                >
+                  Informe Oficial de Diagnóstico de Hardware
+                </h2>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Detectamos una falla física que requiere reparación en taller local. Conforme a nuestra garantía, tu método de pago fue liberado íntegramente ($0). Presenta este informe en cualquier centro de servicio técnico.
+                </p>
+              </div>
+              <div className="flex flex-wrap sm:flex-col gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="download-hardware-report-btn"
+                  onClick={handleDownloadHardwareReport}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B1528] hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Descargar informe (.txt)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-[#0B1528] text-xs font-semibold cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Imprimir para taller</span>
+                </button>
+              </div>
+            </div>
+
+            {ticket.hardware_diagnosis_report ? (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-3 space-y-1">
+                  <p className="text-[11px] font-bold uppercase text-slate-500">Componente afectado</p>
+                  <p className="font-semibold text-[#0B1528]">
+                    {ticket.hardware_diagnosis_report.component}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-3 space-y-1">
+                  <p className="text-[11px] font-bold uppercase text-slate-500">Diagnóstico técnico</p>
+                  <p className="text-slate-700 leading-relaxed">
+                    {ticket.hardware_diagnosis_report.diagnosis}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-3 space-y-1">
+                  <p className="text-[11px] font-bold uppercase text-slate-500">Recomendación de taller</p>
+                  <p className="text-slate-700 leading-relaxed">
+                    {ticket.hardware_diagnosis_report.workshop_recommendation}
+                  </p>
+                </div>
+              </div>
+            ) : ticket.resolution_notes ? (
+              <pre className="whitespace-pre-wrap rounded-xl bg-[#F8FAFC] border border-slate-200 p-3.5 text-xs text-slate-800 font-sans leading-relaxed">
+                {ticket.resolution_notes}
+              </pre>
+            ) : null}
+          </section>
+        )}
+
         {/* Voided / Refunded Confirmation Banner */}
-        {(ticket.payment_status === 'voided' || ticket.status === 'refunded') && (
+        {(ticket.payment_status === 'voided' || ticket.status === 'refunded') &&
+          ticket.status !== 'closed_hardware_fault' && (
           <div
             data-testid="voided-authorization-banner"
             className="rounded-xl bg-slate-100 border border-slate-300 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-800"
@@ -1103,8 +1697,11 @@ export function ConnectionRoom({
             )}
 
             {/* Pregunta 1: Confirmación de resolución o solicitud de revisión */}
-            <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-              <div className="flex-1 relative">
+            <div
+              data-testid="closure-decision-actions"
+              className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-3 items-stretch"
+            >
+              <div className="relative">
                 <button
                   type="button"
                   data-testid="confirm-resolution-capture-btn"
@@ -1136,7 +1733,7 @@ export function ConnectionRoom({
                       setIsSubmittingClientConfirm(false);
                     }
                   }}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white text-xs sm:text-sm font-bold shadow-sm transition-colors cursor-pointer"
+                  className={getClosureActionButtonClasses('confirm')}
                 >
                   {isSubmittingClientConfirm ? (
                     <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
@@ -1190,7 +1787,7 @@ export function ConnectionRoom({
                     setIsSubmittingClientConfirm(false);
                   }
                 }}
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:bg-slate-100 text-[#0B192C] border border-slate-300 text-xs font-semibold transition-colors cursor-pointer"
+                className={getClosureActionButtonClasses('persist')}
               >
                 <span>No, el problema persiste (Solicitar revisión)</span>
               </button>
@@ -1293,50 +1890,61 @@ export function ConnectionRoom({
                 {
                   key: 'pay' as const,
                   num: 1,
-                  label: 'Pagar',
-                  done: isPaymentSecured,
+                  label: isMonthlyPlan ? 'Confirmar pago' : 'Pre-autorizar pago',
+                  done: isStep1Done,
+                  locked: false,
                 },
                 {
                   key: 'download' as const,
                   num: 2,
                   label: 'Descargar RustDesk',
-                  done: Boolean(ticket.agent_downloaded || ticket.rustdesk_id),
+                  done: isStep2Done,
+                  locked: isStep2Locked,
                 },
                 {
                   key: 'link' as const,
                   num: 3,
                   label: 'Vincular ID',
-                  done: Boolean(ticket.rustdesk_id && ticket.consent_accepted),
+                  done: isStep3Done,
+                  locked: isStep3Locked,
                 },
               ]
             ).map((step) => {
-              const isExpanded = expandedStep === step.key;
+              const isCurrent = !step.done && currentActiveStep === step.key;
               return (
-                <li key={step.key}>
+                <li key={step.key} className="min-w-0">
                   <button
                     type="button"
-                    onClick={() => setExpandedStep(step.key)}
-                    aria-current={isExpanded ? 'step' : undefined}
-                    className={`w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 rounded-lg border transition-colors text-left ${
+                    disabled={step.locked}
+                    onClick={() => handleSelectStep(step.key)}
+                    aria-current={isCurrent ? 'step' : undefined}
+                    className={`w-full min-h-[44px] flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg border transition-colors text-left ${
                       step.done
-                        ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
-                        : isExpanded
-                        ? 'bg-blue-50/80 border-blue-300 text-[#0B192C]'
-                        : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                        ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900 cursor-pointer'
+                        : isCurrent
+                        ? 'bg-blue-50/80 border-blue-300 text-[#0B192C] cursor-pointer'
+                        : step.locked
+                        ? 'bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed opacity-80'
+                        : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer'
                     }`}
                   >
-                    <span
-                      className={`w-6 h-6 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 tabular-nums ${
-                        step.done
-                          ? 'bg-emerald-600 text-white'
-                          : isExpanded
-                          ? 'bg-[#2563EB] text-white'
-                          : 'bg-slate-200 text-slate-700'
-                      }`}
-                    >
-                      {step.done ? '✓' : step.num}
-                    </span>
-                    <span className="font-semibold truncate">{step.label}</span>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`w-6 h-6 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 tabular-nums ${
+                          step.done
+                            ? 'bg-emerald-600 text-white'
+                            : isCurrent
+                            ? 'bg-[#2563EB] text-white'
+                            : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {step.done ? '✓' : step.num}
+                      </span>
+                      <span className="font-semibold truncate">{step.label}</span>
+                    </div>
+                    {step.locked && (
+                      <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+                    )}
                   </button>
                 </li>
               );
@@ -1345,7 +1953,7 @@ export function ConnectionRoom({
         )}
 
         {/* Ticket Header & Explicit Organization / Technician Traceability */}
-        <div className="bg-[#0B192C] text-white rounded-xl p-6 sm:p-8 border border-slate-800 space-y-6">
+        <div className="scroll-mt-24 bg-[#0B192C] text-white rounded-xl p-6 sm:p-8 border border-slate-800 space-y-6">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div>
               <p className="text-xs font-medium text-[#10B981]">
@@ -1589,8 +2197,8 @@ export function ConnectionRoom({
         )}
 
         {/* AI Pre-Diagnosis Transparency Card */}
-        {ticket.ai_diagnosis_summary && (
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
+        {fullAiDiagnosisText && (
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-bold text-[#0B192C]">
                 Pre-diagnóstico técnico adjunto al ticket
@@ -1609,8 +2217,11 @@ export function ConnectionRoom({
                 )}
               </div>
             </div>
-            <p className="text-xs text-slate-700 leading-relaxed">
-              {ticket.ai_diagnosis_summary}
+            <p
+              data-testid="ai-pre-diagnosis-full-text"
+              className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-wrap break-words"
+            >
+              {fullAiDiagnosisText}
             </p>
           </div>
         )}
@@ -1618,7 +2229,7 @@ export function ConnectionRoom({
         {/* Main Workspace: Left (Single Active Step Accordion: Pagar -> Descargar -> Vincular) & Right (Live Chat + Privacy) */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {ticket.status !== 'resolved' && (
-            <div className="lg:col-span-7 space-y-4">
+            <div className="lg:col-span-7 space-y-4 min-w-0">
               {/* STEP 1: PAGAR */}
               <div
                 data-testid="room-step-pay"
@@ -1631,26 +2242,26 @@ export function ConnectionRoom({
                 <button
                   type="button"
                   aria-expanded={expandedStep === 'pay'}
-                  onClick={() => setExpandedStep('pay')}
-                  className="w-full min-h-[56px] px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 transition-colors"
+                  onClick={() => handleSelectStep('pay')}
+                  className="w-full min-h-[56px] px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <span
                       className={`w-7 h-7 rounded-full text-xs font-bold flex items-center justify-center shrink-0 tabular-nums ${
-                        isPaymentSecured
+                        isStep1Done
                           ? 'bg-emerald-600 text-white'
-                          : expandedStep === 'pay'
+                          : currentActiveStep === 'pay'
                           ? 'bg-[#2563EB] text-white'
                           : 'bg-slate-200 text-slate-700'
                       }`}
                     >
-                      {isPaymentSecured ? '✓' : '1'}
+                      {isStep1Done ? '✓' : '1'}
                     </span>
                     <div className="min-w-0">
-                      <p className="text-sm font-bold text-[#0B192C] truncate">
+                      <p className="text-sm font-bold text-[#0B192C] break-words">
                         Paso 1 · {isMonthlyPlan ? 'Confirmar pago' : 'Pre-autorizar pago'}
                       </p>
-                      <p className="text-xs text-slate-600 truncate tabular-nums">
+                      <p className="text-xs text-slate-600 break-words tabular-nums">
                         {ticket.payment_status === 'paid'
                           ? `Pagado y capturado · USD $${displayedPaidUsd.toFixed(2)}`
                           : ticket.payment_status === 'authorized'
@@ -1664,18 +2275,22 @@ export function ConnectionRoom({
                   <div className="flex items-center gap-2 shrink-0">
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                        ticket.payment_status === 'paid'
+                        isStep1Done
                           ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                          : ticket.payment_status === 'authorized'
+                          : ticket.payment_status === 'voided' || ticket.payment_status === 'refunded'
+                          ? 'bg-slate-100 text-slate-600 border border-slate-200'
+                          : currentActiveStep === 'pay'
                           ? 'bg-blue-50 text-[#1D4ED8] border border-blue-200'
-                          : 'bg-amber-50 text-amber-800 border border-amber-200'
+                          : 'bg-slate-100 text-slate-600'
                       }`}
                     >
-                      {ticket.payment_status === 'paid'
+                      {isStep1Done
                         ? 'Completado'
-                        : ticket.payment_status === 'authorized'
-                        ? 'Pre-autorizado'
-                        : 'Activo'}
+                        : ticket.payment_status === 'voided' || ticket.payment_status === 'refunded'
+                        ? 'Anulado'
+                        : currentActiveStep === 'pay'
+                        ? 'Activo'
+                        : 'Siguiente'}
                     </span>
                     <ChevronDown
                       className={`w-4 h-4 text-slate-500 transition-transform ${
@@ -1698,9 +2313,20 @@ export function ConnectionRoom({
                             <span className="font-semibold text-[#0B192C]">
                               {ticket.service_tier} ({formatCategoryForOs(ticket.category, ticket.os_type)})
                             </span>
-                            <span className="font-bold text-emerald-700 tabular-nums text-base">
-                              USD ${computedTotalUsd.toFixed(2)}
-                              {isMonthlyPlan ? '/mes' : ''}
+                            <span className="font-bold text-emerald-700 tabular-nums text-base text-right">
+                              {formatPrice(computedTotalUsd, {
+                                forceDecimals: true,
+                                suffix: isMonthlyPlan ? '/mes' : '',
+                              }).primary}
+                              {formatPrice(computedTotalUsd, {
+                                forceDecimals: true,
+                                suffix: isMonthlyPlan ? '/mes' : '',
+                              }).usdReference && (
+                                <span className="block text-[11px] font-mono font-normal text-slate-500">
+                                  Cobro oficial: USD ${computedTotalUsd.toFixed(2)}
+                                  {isMonthlyPlan ? '/mes' : ''}
+                                </span>
+                              )}
                             </span>
                           </div>
                           <p className="text-xs text-slate-600 leading-relaxed">
@@ -1824,7 +2450,9 @@ export function ConnectionRoom({
                                   <>
                                     <Lock className="w-4 h-4" aria-hidden="true" />
                                     <span>
-                                      {`Pagar con tarjeta / Stripe · $${computedTotalUsd.toFixed(2)} USD`}
+                                      {formatPrice(computedTotalUsd, { forceDecimals: true }).isConverted
+                                        ? `Pagar con tarjeta / Stripe · ${formatPrice(computedTotalUsd, { forceDecimals: true }).compact} ($${computedTotalUsd.toFixed(2)} USD)`
+                                        : `Pagar con tarjeta / Stripe · $${computedTotalUsd.toFixed(2)} USD`}
                                     </span>
                                   </>
                                 )}
@@ -1912,36 +2540,45 @@ export function ConnectionRoom({
               <div
                 data-testid="room-step-download"
                 className={`bg-white border rounded-xl overflow-hidden transition-colors ${
-                  expandedStep === 'download'
+                  !isStep2Locked && expandedStep === 'download'
                     ? 'border-[#2563EB] shadow-sm'
                     : 'border-slate-200'
-                }`}
+                } ${isStep2Locked ? 'opacity-80' : ''}`}
               >
                 <button
                   type="button"
-                  aria-expanded={expandedStep === 'download'}
-                  onClick={() => setExpandedStep('download')}
-                  className="w-full min-h-[56px] px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 transition-colors"
+                  disabled={isStep2Locked}
+                  aria-expanded={!isStep2Locked && expandedStep === 'download'}
+                  onClick={() => handleSelectStep('download')}
+                  className={`w-full min-h-[56px] px-5 py-3.5 flex items-center justify-between gap-3 text-left transition-colors ${
+                    isStep2Locked
+                      ? 'bg-slate-50/70 cursor-not-allowed'
+                      : 'hover:bg-slate-50/70 cursor-pointer'
+                  }`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <span
                       className={`w-7 h-7 rounded-full text-xs font-bold flex items-center justify-center shrink-0 tabular-nums ${
-                        ticket.agent_downloaded || ticket.rustdesk_id
+                        isStep2Done
                           ? 'bg-emerald-600 text-white'
-                          : expandedStep === 'download'
+                          : !isStep2Locked && currentActiveStep === 'download'
                           ? 'bg-[#2563EB] text-white'
-                          : 'bg-slate-200 text-slate-700'
+                          : 'bg-slate-200 text-slate-600'
                       }`}
                     >
-                      {ticket.agent_downloaded || ticket.rustdesk_id ? '✓' : '2'}
+                      {isStep2Done ? '✓' : '2'}
                     </span>
                     <div className="min-w-0">
-                      <p className="text-sm font-bold text-[#0B192C] truncate">
+                      <p className="text-sm font-bold text-[#0B192C] break-words">
                         Paso 2 · Descargar agente RustDesk ({ticket.os_type})
                       </p>
-                      <p className="text-xs text-slate-600 truncate">
-                        {ticket.agent_downloaded
-                          ? ticket.agent_type === 'installed'
+                      <p className="text-xs text-slate-600 break-words">
+                        {isStep2Locked
+                          ? 'Se desbloquea automáticamente al completar el Paso 1 (pre-autorización)'
+                          : isStep2Done
+                          ? alreadyHasRustDesk && !ticket.agent_downloaded
+                            ? 'RustDesk listo en tu equipo'
+                            : ticket.agent_type === 'installed'
                             ? 'Agente Instalado descargado'
                             : 'Agente Temporal descargado'
                           : 'Descarga directa sin configurar servidores'}
@@ -1950,30 +2587,35 @@ export function ConnectionRoom({
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <span
-                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                        ticket.agent_downloaded || ticket.rustdesk_id
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                        isStep2Done
                           ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                          : expandedStep === 'download'
+                          : !isStep2Locked && currentActiveStep === 'download'
                           ? 'bg-blue-50 text-[#1D4ED8] border border-blue-200'
-                          : 'bg-slate-100 text-slate-600'
+                          : 'bg-slate-100 text-slate-600 border border-slate-200'
                       }`}
                     >
-                      {ticket.agent_downloaded || ticket.rustdesk_id
-                        ? 'Completado'
-                        : expandedStep === 'download'
-                        ? 'Activo'
-                        : 'Siguiente'}
+                      {isStep2Locked && (
+                        <Lock className="w-3 h-3" aria-hidden="true" />
+                      )}
+                      <span>
+                        {isStep2Done
+                          ? 'Completado'
+                          : !isStep2Locked && currentActiveStep === 'download'
+                          ? 'Activo'
+                          : 'Siguiente'}
+                      </span>
                     </span>
                     <ChevronDown
                       className={`w-4 h-4 text-slate-500 transition-transform ${
-                        expandedStep === 'download' ? 'rotate-180' : ''
+                        !isStep2Locked && expandedStep === 'download' ? 'rotate-180' : ''
                       }`}
                       aria-hidden="true"
                     />
                   </div>
                 </button>
 
-                {expandedStep === 'download' && (
+                {!isStep2Locked && expandedStep === 'download' && (
                   <div className="px-5 pb-6 pt-3 border-t border-slate-100 space-y-4">
                     <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
                       Para incidencias puntuales usa el <strong>Agente Temporal</strong> sin instalación. Si cuentas con un plan mensual Pyme, usa el <strong>Agente Instalado</strong>.
@@ -2109,6 +2751,105 @@ export function ConnectionRoom({
                         Solo abre el programa descargado, copia tu ID de 9 dígitos y pégalo en el Paso 3.
                       </p>
                     </div>
+
+                    {/* Escenarios 7 y 8: Guía SmartScreen + Plan B sin instalación */}
+                    <details
+                      data-testid="rustdesk-plan-b-details"
+                      className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-700"
+                    >
+                      <summary className="cursor-pointer font-semibold text-[#0B1528] select-none flex items-center justify-between gap-2">
+                        <span>¿RustDesk no descarga o lo bloquea tu antivirus?</span>
+                        <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
+                      </summary>
+                      <div className="mt-3 pt-3 border-t border-slate-200 space-y-3">
+                        <div className="rounded-lg bg-[#F8FAFC] border border-slate-200 p-3 space-y-1.5">
+                          <p className="font-bold text-[#0B1528]">
+                            Solución rápida en 2 pasos (Windows SmartScreen / Antivirus):
+                          </p>
+                          <ol className="list-decimal pl-4 space-y-1 text-slate-600 leading-relaxed">
+                            <li>
+                              Si aparece la pantalla azul <em>«Windows protegió su PC»</em>, haz clic en{' '}
+                              <strong className="text-[#0B1528]">«Más información»</strong>.
+                            </li>
+                            <li>
+                              Luego selecciona{' '}
+                              <strong className="text-[#0B1528]">«Ejecutar de todas formas»</strong>. RustDesk es software libre auditado y no modifica tu sistema sin tu permiso.
+                            </li>
+                          </ol>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-[11px] text-slate-600">
+                            ¿Usas un equipo corporativo bloqueado o prefieres no descargar nada?
+                          </p>
+                          <button
+                            type="button"
+                            data-testid="toggle-plan-b-btn"
+                            onClick={() => setShowPlanBPanel((prev) => !prev)}
+                            className="px-3 py-1.5 rounded-lg bg-[#EFF6FF] hover:bg-blue-100 border border-[#BFDBFE] text-[#1D4ED8] font-semibold transition-colors cursor-pointer"
+                          >
+                            {showPlanBPanel
+                              ? 'Ocultar Plan B sin instalación'
+                              : 'Activar Plan B sin instalación'}
+                          </button>
+                        </div>
+
+                        {showPlanBPanel && (
+                          <div
+                            data-testid="plan-b-native-tools"
+                            className="rounded-xl bg-[#0B1528] text-white p-4 space-y-2.5"
+                          >
+                            <p className="text-xs font-bold text-emerald-400">
+                              Plan B nativo (0 descargas · Herramienta integrada de tu sistema)
+                            </p>
+                            {ticket.os_type === 'Mac' ? (
+                              <div className="space-y-1 text-xs text-slate-200 leading-relaxed">
+                                <p>
+                                  <strong className="text-white">macOS · Compartir Pantalla nativo:</strong>{' '}
+                                  Abre <em>Ajustes del Sistema → General → Compartir → Gestión Remota / Compartir Pantalla</em> o solicita por el chat de la derecha el enlace de sesión asistida sin instalación.
+                                </p>
+                              </div>
+                            ) : (
+                              <div className="space-y-1 text-xs text-slate-200 leading-relaxed">
+                                <p>
+                                  <strong className="text-white">Windows · Asistencia Rápida integrada:</strong>{' '}
+                                  Presiona al mismo tiempo{' '}
+                                  <kbd className="px-1.5 py-0.5 rounded bg-white/15 font-mono text-white">
+                                    Ctrl + Win + Q
+                                  </kbd>{' '}
+                                  (o busca <em>«Asistencia rápida»</em> en el menú Inicio) y solicita a tu especialista el código de 6 dígitos en el chat en vivo.
+                                </p>
+                              </div>
+                            )}
+                            <p className="text-[11px] text-slate-300">
+                              Escríbenos «Quiero usar Plan B» en el chat en vivo y te enviaremos el código de acceso nativo en segundos.
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    </details>
+
+                    <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <p className="text-xs text-slate-600">
+                        ¿Ya tienes RustDesk descargado o instalado en este equipo?
+                      </p>
+                      <button
+                        type="button"
+                        data-testid="already-have-rustdesk-btn"
+                        onClick={() => {
+                          setAlreadyHasRustDesk(true);
+                          void onMarkAgentDownloaded(
+                            ticket.id,
+                            ticket.agent_type || 'temporary'
+                          );
+                          setExpandedStep('link');
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-blue-200 bg-blue-50/70 hover:bg-[#2563EB] hover:text-white text-xs font-semibold text-[#1D4ED8] transition-colors shrink-0 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Ya tengo RustDesk · Ir al Paso 3</span>
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -2117,35 +2858,42 @@ export function ConnectionRoom({
               <div
                 data-testid="room-step-link"
                 className={`bg-white border rounded-xl overflow-hidden transition-colors ${
-                  expandedStep === 'link'
+                  !isStep3Locked && expandedStep === 'link'
                     ? 'border-[#2563EB] shadow-sm'
                     : 'border-slate-200'
-                }`}
+                } ${isStep3Locked ? 'opacity-80' : ''}`}
               >
                 <button
                   type="button"
-                  aria-expanded={expandedStep === 'link'}
-                  onClick={() => setExpandedStep('link')}
-                  className="w-full min-h-[56px] px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 transition-colors"
+                  disabled={isStep3Locked}
+                  aria-expanded={!isStep3Locked && expandedStep === 'link'}
+                  onClick={() => handleSelectStep('link')}
+                  className={`w-full min-h-[56px] px-5 py-3.5 flex items-center justify-between gap-3 text-left transition-colors ${
+                    isStep3Locked
+                      ? 'bg-slate-50/70 cursor-not-allowed'
+                      : 'hover:bg-slate-50/70 cursor-pointer'
+                  }`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <span
                       className={`w-7 h-7 rounded-full text-xs font-bold flex items-center justify-center shrink-0 tabular-nums ${
-                        ticket.rustdesk_id && ticket.consent_accepted
+                        isStep3Done
                           ? 'bg-emerald-600 text-white'
-                          : expandedStep === 'link'
+                          : !isStep3Locked && currentActiveStep === 'link'
                           ? 'bg-[#2563EB] text-white'
-                          : 'bg-slate-200 text-slate-700'
+                          : 'bg-slate-200 text-slate-600'
                       }`}
                     >
-                      {ticket.rustdesk_id && ticket.consent_accepted ? '✓' : '3'}
+                      {isStep3Done ? '✓' : '3'}
                     </span>
                     <div className="min-w-0">
-                      <p className="text-sm font-bold text-[#0B192C] truncate">
+                      <p className="text-sm font-bold text-[#0B192C] break-words">
                         Paso 3 · Vincular ID de RustDesk y autorizar acceso
                       </p>
-                      <p className="text-xs text-slate-600 truncate">
-                        {ticket.rustdesk_id && ticket.consent_accepted ? (
+                      <p className="text-xs text-slate-600 break-words">
+                        {isStep3Locked ? (
+                          'Se desbloquea al completar la pre-autorización del Paso 1'
+                        ) : isStep3Done && ticket.rustdesk_id ? (
                           <>
                             ID vinculado:{' '}
                             <span className="font-mono font-semibold text-[#0B192C]">
@@ -2160,30 +2908,35 @@ export function ConnectionRoom({
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <span
-                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                        ticket.rustdesk_id && ticket.consent_accepted
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                        isStep3Done
                           ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                          : expandedStep === 'link'
+                          : !isStep3Locked && currentActiveStep === 'link'
                           ? 'bg-blue-50 text-[#1D4ED8] border border-blue-200'
-                          : 'bg-slate-100 text-slate-600'
+                          : 'bg-slate-100 text-slate-600 border border-slate-200'
                       }`}
                     >
-                      {ticket.rustdesk_id && ticket.consent_accepted
-                        ? 'Vinculado'
-                        : expandedStep === 'link'
-                        ? 'Activo'
-                        : 'Siguiente'}
+                      {isStep3Locked && (
+                        <Lock className="w-3 h-3" aria-hidden="true" />
+                      )}
+                      <span>
+                        {isStep3Done
+                          ? 'Completado'
+                          : !isStep3Locked && currentActiveStep === 'link'
+                          ? 'Activo'
+                          : 'Siguiente'}
+                      </span>
                     </span>
                     <ChevronDown
                       className={`w-4 h-4 text-slate-500 transition-transform ${
-                        expandedStep === 'link' ? 'rotate-180' : ''
+                        !isStep3Locked && expandedStep === 'link' ? 'rotate-180' : ''
                       }`}
                       aria-hidden="true"
                     />
                   </div>
                 </button>
 
-                {expandedStep === 'link' && (
+                {!isStep3Locked && expandedStep === 'link' && (
                   <div className="px-5 pb-6 pt-3 border-t border-slate-100 space-y-4">
                     <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
                       Al abrir el agente verás un número de 9 dígitos bajo &ldquo;Su ID&rdquo;. Ingrésalo aquí para habilitar la conexión directa del especialista.
@@ -2296,9 +3049,12 @@ export function ConnectionRoom({
           {/* Right Column (or Full Width when resolved): Live Synchronized Chat + Privacy */}
           <div className={`${ticket.status === 'resolved' ? 'lg:col-span-12' : 'lg:col-span-5'} space-y-5`}>
             <TicketChatPanel
+              ticketId={ticket.id}
               ticketCode={ticket.ticket_code}
               messages={messages}
               currentRole="client"
+              senderLabel={ticket.client_name}
+              clientSessionToken={ticket.client_session_token}
               disabled={ticket.status === 'resolved'}
               onSendMessage={(text) => onSendClientMessage(ticket.id, text)}
             />
@@ -2577,9 +3333,147 @@ export function ConnectionRoom({
             </details>
           </div>
 
-          {/* Timeline de Transparencia de Caja y Estados */}
-          <div className="mt-6">
-            <ConnectionTimeline ticket={ticket} />
+          {/* Timeline de Transparencia de Caja y Estados (Ancho Completo) */}
+          <div className="w-full col-span-full pt-2">
+            {(() => {
+              const formatTimelineTs = (isoStr: string | null | undefined): string => {
+                if (!isoStr) return 'Pendiente';
+                const date = new Date(isoStr);
+                if (Number.isNaN(date.getTime())) return 'Registrado';
+                return `${date.toLocaleTimeString('es-ES', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })} · ${date.toLocaleDateString('es-ES', {
+                  day: '2-digit',
+                  month: 'short',
+                })}`;
+              };
+              const isCreatedDone = Boolean(ticket.created_at);
+              const isAuthorizedDone =
+                ticket.payment_status === 'authorized' ||
+                ticket.payment_status === 'paid' ||
+                ticket.status === 'in_progress' ||
+                ticket.status === 'resolved' ||
+                ticket.status === 'pending_client_confirmation';
+              const isResolvedDone =
+                ticket.status === 'resolved' ||
+                ticket.status === 'pending_client_confirmation';
+              const isPaidDone = ticket.payment_status === 'paid';
+
+              const timelineMilestones = [
+                {
+                  id: 'created',
+                  title: 'Ticket Creado',
+                  description: 'Solicitud registrada y asignada en cola',
+                  time: formatTimelineTs(ticket.created_at),
+                  done: isCreatedDone,
+                  icon: Clock,
+                },
+                {
+                  id: 'authorized',
+                  title: 'Pre-autorización de Pago',
+                  description:
+                    'Retención temporal segura en pasarela (Stripe/PayPal)',
+                  time: isAuthorizedDone
+                    ? formatTimelineTs(
+                        ticket.paid_at ??
+                          ticket.consent_accepted_at ??
+                          ticket.created_at
+                      )
+                    : 'Pendiente',
+                  done: isAuthorizedDone,
+                  icon: CreditCard,
+                },
+                {
+                  id: 'resolved',
+                  title: 'Incidencia Resuelta',
+                  description: 'Diagnóstico completado y doble confirmación',
+                  time: formatTimelineTs(ticket.resolved_at),
+                  done: isResolvedDone,
+                  icon: ShieldCheck,
+                },
+                {
+                  id: 'paid',
+                  title: 'Pago Capturado & Garantía',
+                  description: isPaidDone
+                    ? 'Pago capturado definitivamente (Custodia 48h)'
+                    : 'Pendiente de confirmación o captura',
+                  time: formatTimelineTs(
+                    ticket.client_confirmed_at ??
+                      (ticket.payment_status === 'paid'
+                        ? ticket.resolved_at
+                        : null)
+                  ),
+                  done: isPaidDone,
+                  icon: CheckCircle2,
+                },
+              ];
+
+              return (
+                <div
+                  data-testid="connection-timeline"
+                  className="w-full bg-white border border-[#E5E9F2] rounded-2xl p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)] space-y-4"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                    <div className="min-w-0">
+                      <h4 className="text-sm font-bold text-[#0F172A] break-words">
+                        Línea de Tiempo del Servicio y Transparencia de Caja
+                      </h4>
+                      <p className="text-xs text-[#64748B] break-words">
+                        Seguimiento de estados en tiempo real para tu ticket #
+                        {ticket.ticket_code}
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-mono font-semibold text-emerald-800 self-start sm:self-auto shrink-0">
+                      <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Garantía 48h Activa</span>
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-1">
+                    {timelineMilestones.map((step, idx) => {
+                      const Icon = step.icon;
+                      return (
+                        <div
+                          key={step.id}
+                          className={`min-w-0 relative p-4 rounded-xl border transition-all flex flex-col justify-between ${
+                            step.done
+                              ? 'bg-emerald-50/50 border-emerald-200 text-emerald-950'
+                              : 'bg-[#F8FAFC] border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          <div className="space-y-2 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                                  step.done
+                                    ? 'bg-emerald-600 text-white shadow-xs'
+                                    : 'bg-slate-200 text-slate-600'
+                                }`}
+                              >
+                                <Icon className="w-4 h-4" aria-hidden="true" />
+                              </span>
+                              <span className="text-[11px] font-mono font-bold text-slate-600 tabular-nums shrink-0">
+                                0{idx + 1}
+                              </span>
+                            </div>
+                            <p className="text-xs font-bold text-[#0F172A] break-words">
+                              {step.title}
+                            </p>
+                            <p className="text-[11px] text-slate-600 leading-relaxed break-words">
+                              {step.description}
+                            </p>
+                          </div>
+                          <p className="text-[11px] font-mono font-semibold text-[#2563EB] mt-3 pt-2 border-t border-slate-200/60 break-words">
+                            {step.time}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       </div>

@@ -4,6 +4,298 @@
 
 ---
 
+## [2026-11-29] · v3.14 Fase 0: Endurecimiento Financiero, Acceso Estricto de Salas y Correcciones Críticas de UI
+### Cambios implementados (Solo Fase 0 aprobada)
+- **1. Seguridad de Captura Financiera (`server.ts`, `src/utils/ticketLogic.ts`, `src/App.tsx`):**
+  - Eliminado fallback de captura local para tickets inexistentes/no persistidos en `POST /api/payments/capture` (`403` cliente / `404` operador sin ticket) y eliminada aceptación de `amountUsd`/`monthlyResolvedCount` enviados por el cliente (`App.tsx` + `server.ts`).
+  - Integrada función pura `evaluateCaptureEligibility` que exige `payment_status === 'authorized'`, ventana vigente de pre-autorización (`72h` PayPal / `114h` Stripe + validación en vivo contra `latest_charge.capture_before` y PayPal `expiration_time`), ausencia de disputas y estado `pending_client_confirmation` o `client_confirmed_at`.
+- **2. Limpieza de Etiquetas `DEMO` / Simulado en Producción (`HeroSection.tsx`, `TechnicianApplicationsPanel.tsx`, `TechnicianApplicationDrawer.tsx`, `DashboardOverview.tsx`, `AnalyticsSecuritySettingsView.tsx`):**
+  - Restringidas las insignias/tarjetas `DEMO` y textos `"modo simulado"` a entornos no productivos (`!import.meta.env.PROD`).
+- **3. Paridad Visual Sí/No en Cierre, Banner Móvil `390px` y Selección Explícita de Tickets (`ConnectionRoom.tsx`, `CookieConsentBanner.tsx`, `TechPortalView.tsx`, `TicketsInboxView.tsx`):**
+  - Unificado el peso visual y layout en grid de 2 columnas (`getClosureActionButtonClasses`) para los botones *"Sí, mi incidencia quedó resuelta"* y *"No, el problema persiste (Solicitar revisión)"* manteniendo `0` estrellas preseleccionadas.
+  - Compactado el banner inferior de cookies a `390px` sin desbordamiento horizontal y eliminada la selección silenciosa `tickets[0]` / `filteredTickets[0]` en favor de `resolveExplicitTicketSelection` y parámetro `?ticket=`.
+
+---
+
+## [2026-11-28] · v3.13 Protocolo de Reconexión y Recuperación Automática por Correo
+### Cambios implementados (TDD Red → Green · 63/63 pruebas aprobadas · 0 errores)
+- **1. Feature Flag, Esquema SQL Incremental y Tipado (`src/config/features.ts`, `supabase/schema.sql`, `src/types/support.ts`):**
+  - Añadidas banderas `ENABLE_AUTO_RECOVERY_EMAIL = true`, `ACTIVE_STANDBY_SECONDS = 300` (5 min) y `RECOVERY_WINDOW_HOURS = 24`.
+  - Columnas añadidas en `public.tickets` (`disconnected_at`, `reconnection_deadline_at`, `recovery_email_sent_at`, `recovery_token`, `reconnection_attempts`, `diagnostic_snapshot`) con soporte para estados `reconnecting_standby`, `paused_disconnected` y `closed_partial`, más índice parcial y RLS segura.
+- **2. Backend de Heartbeat, Espera Activa e Idempotencia con Resend (`server.ts`, `src/server/transactionalEmailService.ts`, `src/utils/reconnectionLogic.ts`):**
+  - Creado servicio transaccional con Resend API y fallback seguro a enlace manual, junto con endpoints `/api/tickets/:code/heartbeat` (auto-reconexión si el cliente regresa en ≤ 5 min), `/api/tickets/:code/trigger-standby`, `/api/tickets/:code/send-recovery-email` (idempotente) y `/api/tickets/:code/resume` (valida `recovery_token` y activa ventana prioritaria de 3 min para el especialista).
+  - Motor de barrido automático cada 60 s que gestiona el paso de `reconnecting_standby` a `paused_disconnected` (correo único) y de `paused_disconnected` a `closed_partial` tras 24 h con anulación de pre-autorización a `$0 USD`.
+- **3. Sala del Cliente y Panel del Especialista (`ConnectionRoom.tsx`, `TicketsInboxView.tsx`, `WorkforceDispatchView.tsx`, `App.tsx`):**
+  - Cliente: Heartbeat cada 20 s, monitoreo `online`/`offline` y reanudación automática de estado con limpieza del parámetro `?recovery_token=` en la URL.
+  - Especialista: Banner ámbar con cuenta regresiva en vivo `MM:SS` en `reconnecting_standby`, botón para copiar enlace de recuperación en `paused_disconnected`, alerta de retorno con ventana de 3 min y botón de 1 clic para liberar el ticket a la cola prioritaria con el `diagnostic_snapshot` íntegro.
+
+### Verificación técnica (TDD + Quality Gates)
+- `npm run lint` (`tsc --noEmit`): **0 errores**.
+- `npm test`: **63/63 pruebas aprobadas** (`fail 0`, incluyendo nuevas pruebas unitarias en `ticketLogic.test.ts` e integración HTTP en `server.test.ts`).
+- `npm run build` (`vite build`): **0 errores** · chunk principal `461.36 kB` (`gzip: 109.90 kB`, `< 500 kB`), `reconnectionLogic` aislado en chunk de `9.71 kB`.
+- `npm run factory:gate`: exit `0` sin errores.
+
+---
+
+## [2026-11-28] · v3.12 Zona de Peligro: Limpieza Total de Plataforma en `/admin` + Estado Inicial Real en 0 con Supabase
+### Cambios implementados (TDD Red → Green · 0 errores)
+- **1. Endpoint Seguro `POST /api/admin/system/reset` (`server.ts`, `.env.support`, `src/utils/adminLogic.ts`):**
+  - Valida JWT de Supabase (`Authorization: Bearer <token>`) y verifica estrictamente en `public.organization_members` que el usuario esté `active` con rol `owner` o `admin` (`403` para `supervisor`, `technician` o `client`), exige frase exacta `LIMPIAR PLATAFORMA` (`400` si no coincide) y respeta el candado de producción `NODE_ENV === 'production' && LOCK_PLATFORM_RESET === 'true'` (`403`).
+  - Limpia tablas operativas y de telemetría (`ticket_messages`, `technician_payouts`, `payments`, `policy_infractions`, `ai_interactions`, `behavioral_events`, `remote_sessions`, `client_devices`, `enterprise_leads`, `technician_applications`, `tickets`, `audit_logs`), miembros/perfiles no-owner y organizaciones secundarias, preservando la organización HQ (`00000000-0000-4000-8000-000000000001`, con `ai_credits_used = 0`), catálogo de planes/comisiones y cuentas `owner` (reiniciando contadores a `0`, `rating = 5.0` y `sanction_level = 'none'`).
+  - Vacía opcionalmente archivos de prueba en el bucket privado `kyc-documents` cuando `clearStorageKyc === true` y registra un único asiento inmutable `PLATFORM_FULL_RESET` en `public.audit_logs`.
+- **2. Tarjeta y Modal de Confirmación en `/admin` (`AdminCommissionsAccessTab.tsx`, `AdminPanelView.tsx`, `src/App.tsx`):**
+  - Integrada tarjeta discreta con borde rojo suave (**Zona de Peligro · Reinicio de Plataforma**) al final de **Comisiones y Accesos**, visible exclusivamente para `owner`/`admin` activos, con modal que detalla elementos eliminados vs preservados, checkbox opcional para bucket KYC e input obligatorio `LIMPIAR PLATAFORMA`.
+  - Tras `{ ok: true }`, purga únicamente llaves `rs365_*` en `localStorage`/`sessionStorage` preservando llaves `sb-*` de Supabase Auth y restablece el estado de la aplicación en `00` sin cerrar la sesión del propietario.
+- **3. Estado Inicial Real sin Datos Demo (`src/services/supportAdapter.ts`, `src/App.tsx`):**
+  - Cuando `isSupabaseConfigured()` es `true` y las tablas operativas en Supabase están vacías, retorna `[]` sin reinyectar `SEED_TICKETS`, `SEED_DEVICES` ni `SEED_SESSIONS`, y sincroniza `tickets = []` en `App.tsx`.
+
+### Verificación técnica (TDD + Quality Gates)
+- `npm run lint` (`tsc --noEmit`): **0 errores**.
+- `npm test`: **61/61 pruebas aprobadas** (`fail 0`, incluyendo pruebas unitarias de RBAC/frase/storage en `src/utils/adminLogic.test.ts` y prueba HTTP integral `POST /api/admin/system/reset` en `src/server/server.test.ts`).
+- `npm run build` (`vite build`): **0 errores** · chunk principal `458.41 kB` (`gzip: 109.19 kB`, `< 500 kB`), `AdminPanelView` aislado en chunk `React.lazy` (`179.69 kB`).
+- `npm run factory:gate`: exit `0` sin errores.
+
+---
+
+## [2026-11-28] · v3.11 Bloque B Completo: Centro de Analítica Integral en `/admin` + Gobernanza (IA, Anti-Desintermediación, Sanciones y Ranking Interno) + Expediente KYC en Drawer + SEO Técnico
+### Cambios implementados (TDD Red → Green · 5 entregables · 0 errores)
+- **1. Centro de Analítica Integral en `/admin` (`src/components/admin/AdminAnalyticsTab.tsx`, `AdminFinanceTab.tsx`, `AdminPanelView.tsx`, `src/utils/adminLogic.ts`, `src/App.tsx`):**
+  - Consolidado módulo de analítica en 4 paneles claros (**A. Comportamental y Embudo**, **B. Recepcionista IA y Autoservicio**, **C. Operación, SLA y Contingencias**, **D. Finanzas, Reembolsos y Evidencia Anti-Contracargo**) con filtros de rango (`7d`, `30d`, `90d`, `Todo`), exportación **CSV** (protegida contra inyección de fórmulas) y **JSON**, más botón 1-clic **"Evidencia JSON"** para contracargos en Analítica y Finanzas (excluyendo `client_session_token`).
+- **2. Evaluación Cliente ↔ IA y Filtro Anti-Desintermediación (`DiagnosticWizard.tsx`, `TicketChatPanel.tsx`, `src/utils/chatGuard.ts`, `src/services/governanceService.ts`, `server.ts`, `supabase/schema.sql`):**
+  - Añadidos botones compactos `Me ayudó` / `Necesito especialista` y telemetría de autorresolución en `DiagnosticWizard.tsx` conectados a `POST /api/ai/interactions` y `public.ai_interactions`.
+  - Implementado motor `inspectChatMessage` en `TicketChatPanel.tsx` (conectado en `ConnectionRoom.tsx` y `TicketsInboxView.tsx`) que bloquea teléfonos, correos personales, enlaces de mensajería/pagos externos y solicitudes de contraseñas/2FA (permitiendo IDs RustDesk de 9 dígitos), muestra alerta inmediata y registra extractos redactados en `POST /api/chat/infractions` (`public.policy_infractions`).
+- **3. Desempeño, Sanciones/Baneo y Ranking Interno Top 5/10 (`InternalSpecialistRankingCard.tsx`, `AdminCommissionsAccessTab.tsx`, `WorkforceDispatchView.tsx`, `server.ts`):**
+  - Creado ranking interno estricto (visible solo en `/dashboard` y `/admin`, nunca en el portal público) con alternancia Top 5 / Top 10, puntaje compuesto, CSAT, FCR, SLA y badges (`Élite`, `Top SLA`, `0 Disputas`).
+  - Integrado panel de alertas preventivas y sanciones (`Advertencia`, `Suspender ofertas`, `Banear cuenta`) vía `POST /api/admin/members/:id/sanction` con bloqueo de `owner`/auto-sanción, suspensión de ofertas y registro inmutable en `audit_logs`, junto con tabla de infracciones `policy_infractions`.
+- **4. Expediente Completo KYC y Evaluación en Drawer (`TechnicianApplicationDrawer.tsx`, `TechnicianApplicationsPanel.tsx`, `server.ts`, `src/services/technicianApplicationService.ts`):**
+  - Implementado Drawer lateral completo con datos personales/`+18`, visor seguro con URLs firmadas (120 s) de Documento de Identidad y Selfie KYC vía `GET /api/admin/technician-applications/:id/kyc-url`, checkbox de validación humana KYC, certificaciones y especialidades con iconos semánticos, acordeón de las 10 preguntas de evaluación, sello `NDA-TECH-v1.0-2026` y panel de decisión con selector de `approved_specialties` y generación de enlace único de 72 h.
+- **5. SEO Técnico y Tráfico Orgánico (`index.html`, `public/robots.txt`, `public/sitemap.xml`):**
+  - Actualizado `index.html` con metadatos completos, OpenGraph, Twitter Card, `canonical` y JSON-LD `@graph` (`ProfessionalService` cubriendo las 10 soluciones de soporte IT remoto y tarifas fijas + `FAQPage` alineada a las 5 preguntas frecuentes).
+  - Creados `public/robots.txt` (permitiendo `/` y `/red-especialistas`, bloqueando `/admin`, `/dashboard`, `/sesion/`, `/registro-tecnico` y `/api/`) y `public/sitemap.xml`.
+
+### Verificación técnica (TDD + Quality Gates)
+- `npm run lint` (`tsc --noEmit`): **0 errores**.
+- `npm test`: **59/59 pruebas aprobadas** (`fail 0`, incluyendo 3 nuevas pruebas TDD Bloque B para `chatGuard`, analítica integral/chargeback/CSV y ranking interno/alertas de sanción).
+- `npm run build` (`vite build`): **0 errores** · chunk principal `456.37 kB` (`gzip: 108.55 kB`, `< 500 kB`), `AdminPanelView` (`167.21 kB`), `TechPortalView` (`350.84 kB`), `ConnectionRoom` (`277.18 kB`), `InternalSpecialistRankingCard` (`12.86 kB`) y `chatGuard` (`3.71 kB`) en chunks diferidos.
+- `npm run factory:gate`: exit `0` sin errores.
+
+---
+
+## [2026-11-28] · v3.10 Bloque A Completo: Contingencias Operativas (Escenarios 1, 5, 6, 7, 8 y 9) + Remediación P0/P1
+### Cambios implementados (TDD Red → Green · 6 entregables · 0 errores)
+- **[P0 + P1] Modelo Único CSAT/Disputas y Reasignación con Notas de Traspaso (`supabase/schema.sql`, `server.ts`, `TicketReassignModal.tsx`, `TicketsInboxView.tsx`, `WorkforceDispatchView.tsx`):**
+  - Verificada la unificación total sobre `client_rating`, `client_feedback`, `dispute_reason` y `disputed_at` (con compatibilidad de payload `rating`/`csat_rating` y `comment`/`csat_comment`) y el flujo de reasignación/escalamiento con handover `>= 15` caracteres y regla de caja sin doble cobro.
+- **[Escenario 1] Propuesta de Ajuste de Tarifa con Autorización Explícita del Cliente (`server.ts`, `src/utils/ticketLogic.ts`, `TicketContingencyModals.tsx`, `TicketsInboxView.tsx`, `ConnectionRoom.tsx`):**
+  - Endpoint `POST /api/tickets/:id/price-adjustment/propose` (RBAC de operador; registra `price_adjustment_proposal` sin mutar `service_tier` unilateralmente) y `POST /api/tickets/:id/price-adjustment/respond` protegido por `x-ticket-token` con comparación *timing-safe* (`403` si el token falta o no coincide).
+  - Tarjeta interactiva en `/sesion/:code` para que el cliente elija explícitamente **"Autorizar nueva tarifa"** o **"Mantener plan actual / Cancelar"**.
+- **[Escenario 5] Protocolo de Fallo Físico de Hardware (`server.ts`, `supabase/schema.sql`, `TicketContingencyModals.tsx`, `ConnectionRoom.tsx`):**
+  - Endpoint `POST /api/tickets/:id/hardware-fault` y estado `closed_hardware_fault` con componente dañado + diagnóstico verificado (`>= 15` caracteres), anulación automática de pre-autorización a `$0` en Stripe/PayPal (`payment_status = 'voided'`, `resolution_outcome = 'hardware_fault'`), cancelación a `$0` de `technician_payouts` pendientes y generación de **Informe Oficial de Diagnóstico de Hardware** imprimible/descargable en `/sesion/:code`.
+- **[Escenario 6] Checklist Obligatorio de 4 Puntos e Informe Técnico Estandarizado (`src/utils/ticketLogic.ts`, `src/services/aiService.ts`, `TicketsInboxView.tsx`):**
+  - Checklist interactivo obligatorio (`backup_precaution`, `root_cause_identified`, `actions_executed`, `client_functional_validation`) que bloquea el cierre del ticket hasta completarse al 100 % y plantilla estandarizada (`buildStandardizedTechnicalReport`, manual y vía IA) con tiempo de respuesta SLA, duración de sesión, causa raíz, acciones y recomendaciones preventivas.
+- **[Escenarios 7, 8 y 9] Plan B sin Instalación + Pausa por Interrupción de Red o Energía (`server.ts`, `ConnectionRoom.tsx`, `TicketsInboxView.tsx`):**
+  - Guía colapsable de SmartScreen en 2 pasos, bloque desplegable **Plan B sin instalación** (Windows Asistencia Rápida `Ctrl+Win+Q` / macOS Compartir Pantalla) y banner offline (`navigator.onLine`) en `/sesion/:code`.
+  - Endpoint `POST /api/tickets/:id/pause` (`action: 'pause' | 'resume'`) con estado `paused_connection_lost`, congelación de SLA y `auto_capture_at = null`, y ventana de reconexión de 24 h sin doble cobro con enlace copiable `/sesion/:code`.
+
+### Verificación técnica (TDD + Quality Gates)
+- `npm run lint` (`tsc --noEmit`): **0 errores**.
+- `npm test`: **56/56 pruebas aprobadas** (`fail 0`, incluyendo 3 nuevas pruebas unitarias de Escenarios 1, 5, 6 y 9 y 1 prueba HTTP integral de contingencias Bloque A).
+- `npm run build` (`vite build`): **0 errores** · chunk principal `436.27 kB` (`gzip: 102.77 kB`, `< 500 kB`), `ConnectionRoom` (`277.10 kB`), `TechPortalView` (`315.50 kB`) y `AdminPanelView` (`129.66 kB`) en `React.lazy`.
+- `npm run factory:gate`: exit `0` sin errores.
+
+---
+
+## [2026-11-28] · v3.9 Remediación P0 + P1: Modelo Único CSAT/Disputas y Reasignación/Escalamiento con Notas de Traspaso
+### Cambios implementados (TDD Red → Green · 0 errores)
+- **[P0] Consolidación de Modelo Único de CSAT y Disputas (`supabase/schema.sql`, `server.ts`, `src/utils/ticketLogic.ts`, `src/types/support.ts`, `src/services/supportAdapter.ts`):**
+  - Unificada toda la lectura y escritura sobre `client_rating`, `client_feedback`, `dispute_reason` y `disputed_at` en `public.tickets` (DDL base, bloque idempotente `ALTER TABLE` y `GRANT SELECT` a `authenticated` sin `client_session_token`).
+  - Añadido `normalizeCsatSubmission` en `src/utils/ticketLogic.ts` y cableado en `POST /api/tickets/:id/csat` para aceptar tanto `rating`/`comment` como alias heredados (`csat_rating`/`csat_comment`), persistiendo siempre en las columnas unificadas.
+  - Eliminadas las referencias huérfanas a `csat_rating`/`csat_comment` en `src/services/supportAdapter.ts` y `server.ts`, garantizando paridad 100 % con `POST /api/payments/capture`, `ConnectionRoom.tsx`, `WorkforceDispatchView.tsx` y `TicketsInboxView.tsx`.
+- **[P1] Reasignación y Escalamiento con Notas de Traspaso (`server.ts`, `supabase/schema.sql`, `src/components/dashboard/TicketReassignModal.tsx`, `TicketsInboxView.tsx`, `WorkforceDispatchView.tsx`, `TechPortalView.tsx`, `src/App.tsx`):**
+  - Actualizado `POST /api/admin/tickets/:id/reassign` (y replicada la RPC `admin_reassign_ticket` en `supabase/schema.sql`) con validación de notas obligatorias de traspaso (`>= 15` caracteres vía `validateHandoverNotes`), RBAC (`owner`, `admin`, `supervisor` o técnico asignado vía `canReassignOrEscalateTicket`), verificación de organización, nota interna `'system'` en `ticket_messages` y regla de caja estricta (nunca modifica `payment_status` ni duplica `technician_payouts`).
+  - Integrado el botón **"Reasignar / Escalar"** y el modal compacto `<TicketReassignModal />` en `TicketsInboxView.tsx` y `WorkforceDispatchView.tsx` con envío de JWT Supabase, confirmación tipo *toast* y fallback local limpio.
+
+### Verificación técnica (TDD + Quality Gates)
+- `npm run lint` (`tsc --noEmit`): **0 errores**.
+- `npm test`: **52/52 pruebas aprobadas** (`fail 0`, incluyendo pruebas unitarias de normalización CSAT/disputas, validación de handover/RBAC y prueba HTTP end-to-end de `/api/admin/tickets/:id/reassign`).
+- `npm run build` (`vite build`): **0 errores** · chunk principal `~412 kB` (`< 500 kB`), `TechPortalView` (`285 kB`) y `AdminPanelView` (`127 kB`) aislados en `React.lazy`.
+- `npm run factory:gate`: exit `0` sin errores.
+
+---
+
+## [2026-11-28] · v3.8 Renombrado Global `/red-especialistas` y Formulario Compacto de Identidad & KYC (con Selfie) en 1 Pantalla
+### Cambios implementados (4 bloques · 0 ocurrencias visibles de "postular" / "postulante")
+- **Renombrado Técnico Global (`src/App.tsx`, `src/utils/ticketLogic.ts`, `src/components/Footer.tsx`, `src/components/LegalDocsModal.tsx`, `src/utils/rbac.ts`, `src/server/gmailService.ts`, `server.ts`, `WorkforceDispatchView.tsx`):**
+  - Renombrada la ruta principal `/postular` a **`/red-especialistas`** con redirección silenciosa (`history.replaceState`) desde `/postular` y `/trabaja-con-nosotros` → `/red-especialistas`.
+  - Sustituida toda etiqueta visible, correo transaccional, permiso RBAC y mensaje de servidor de `"postular"` / `"postulación"` / `"postulante"` por **`Incorporación Técnica`**, **`Red de Especialistas`**, **`Perfil del Especialista`** y **`Solicitudes de Ingreso`**.
+- **Paso 2 Compacto de Identidad y KYC en 1 Pantalla (`src/components/TechnicianApplyView.tsx`, `src/utils/kycValidation.ts`):**
+  - Rediseñado en rejilla de 3 columnas en escritorio (`grid-cols-1 md:grid-cols-2 lg:grid-cols-3`, `p-4 sm:p-5`) donde todos los campos y botones inferiores caben en un solo viewport Desktop (`1280×800` → `ctaBottom: 717 px <= 800 px`; `1440×900` → `ctaBottom: 747 px <= 900 px`).
+  - Integrados: teléfono/WhatsApp con prefijo automático según país, selector de país (LATAM, EE. UU., España) sincronizado con zona horaria IANA, bloqueo inmediato `+18`, tipo y número de documento (`Cédula / DNI` o `Pasaporte`), disponibilidad (`Parcial`/`Amplia`) + idiomas (`ES`/`EN`), píldoras compactas de especialidades y bloque KYC en línea de 3 tarjetas (Documento de identidad `*`, Selfie sosteniendo documento `*` y hasta 2 Certificaciones opcionales) con nota de privacidad LOPDP/GDPR.
+- **Persistencia Segura y Revisión KYC en Operaciones (`src/types/support.ts`, `src/services/supportAdapter.ts`, `supabase/schema.sql`, `server.ts`, `src/components/dashboard/TechnicianApplicationsPanel.tsx`):**
+  - Añadidas columnas `phone`, `timezone`, `document_type`, `document_number`, `id_document_ref`, `kyc_selfie_ref`, `certification_files` y `languages`, bucket privado `kyc-documents` (`public = false`, límite 4 MB, RLS solo `is_org_admin`) y helper `uploadKycDocumentToStorage` (solo metadatos en estado local, cero binarios en `localStorage`).
+  - Actualizado el panel **Solicitudes de Ingreso (`/red-especialistas`)** en `WorkforceDispatchView.tsx` para mostrar expediente completo de identidad, estado de documento + selfie KYC y certificaciones adjuntas antes de aprobar.
+
+### Verificación técnica (Quality Gates + Playwright)
+- `npm run lint` (`tsc --noEmit`): **0 errores**.
+- `npm test`: **49/49 pruebas aprobadas** (`fail 0`).
+- `npm run build` (`vite build`): **0 errores** · chunk principal `418.98 kB` (`gzip: 98.08 kB`, `< 500 kB`).
+- `npm run factory:gate`: completado sin errores.
+- Playwright (`1280×800`, `1440×900`, Lenovo Tab P12 `800×1280`, Motorola Signature `390×844`): redirección silenciosa `/postular` → `/red-especialistas`, `0` ocurrencias visibles de `"postul"`, Paso 2 visible al 100 % en 1 pantalla sin scroll (`717 px <= 800 px`), sincronización país→prefijo/zona horaria (`México → +52 / America/Mexico_City`), bloqueo inmediato `<18`, **`0 px` overflow horizontal** y **0 errores de consola**.
+
+---
+
+## [2026-11-28] · v3.7 Selector de Tema Claro/Oscuro en Header y Paleta Nocturna Complementaria (`#0B1528`)
+### Cambios implementados
+- **Estado y Persistencia de Tema (`src/context/ThemeContext.tsx`, `src/main.tsx`, `index.html`):**
+  - Creado `ThemeProvider` y hook `useTheme()` con persistencia en `localStorage` (`rs365_theme_pref_v1`), sincronización entre pestañas (`storage` event), `html.dark`, `data-theme`, `color-scheme` y actualización dinámica de `<meta name="theme-color">`.
+  - Añadido script inline pre-pintado en `index.html` para aplicar `html.dark` antes del primer renderizado y evitar parpadeo (*FOUC*) al recargar.
+- **Selector de Tema en Header (`src/components/Header.tsx`):**
+  - Integrado botón accesible con íconos `Moon`/`Sun` (`data-testid="header-theme-toggle"`, `aria-pressed`) junto al selector de país en la barra superior y control de apariencia completo (`data-testid="mobile-theme-toggle"`) en el cajón móvil.
+- **Paleta Nocturna Complementaria basada en `#0B1528` (`src/index.css`, `src/components/LandingSections.tsx`, `src/components/ScrollProgressRail.tsx`, `src/components/StickySectionNav.tsx`):**
+  - Habilitado `@custom-variant dark (&:where(.dark, .dark *));` en Tailwind v4 con jerarquía cromática nocturna (`#060D1A` lienzo profundo, `#081121` bandas alternas, `#0B1528` tarjetas principales, `#0F1D36`/`#142544` controles elevados, bordes `#1E3356`/`#2C4775`, tipografía `#F1F5F9`/`#CBD5E1`/`#A8B8D0` con contraste WCAG AA ≥ 4.5:1 y acentos `#60A5FA`/`#34D399`).
+  - Protegidos los badges de logotipos de pasarelas de pago (`.payment-brand-badge`) para mantener su contraste original en modo oscuro y preservado el modo claro intacto.
+
+### Verificación técnica (Quality Gates + Playwright)
+- `npm test`: **48/48 pruebas aprobadas** (`fail 0`).
+- `npm run build` (`vite build`): **0 errores** · chunk principal `412.72 kB` (`gzip: 96.03 kB`, `< 500 kB`).
+- Playwright (`1440×900`, Lenovo Tab P12 `1280×800` / `800×1280`, Motorola Signature `390×844`): alternancia claro/oscuro desde Header y menú móvil, persistencia tras recarga (`localStorage`), paleta nocturna (`rgb(8, 17, 33)` / `rgb(11, 21, 40)` / `#F1F5F9` / `#FBBF24`), **`0 px` overflow horizontal** y **0 errores de consola**.
+
+---
+
+## [2026-11-28] · v3.6 Animaciones Bidireccionales de Scroll y Riel Vertical de Progreso GPU (`ScrollProgressRail`)
+### Cambios implementados (Portal Público de Clientes exclusivamente)
+- **Animaciones Bidireccionales (`src/hooks/useScrollReveal.ts`, `src/index.css`):**
+  - Actualizado `useScrollReveal` con valor por defecto `once: false`, `threshold: 0.08` y `rootMargin: '-40px 0px -40px 0px'` para evitar *flicker* en bordes: activa `.is-visible` al entrar y la remueve al salir completamente del viewport para re-animar suavemente al regresar desde arriba o abajo.
+  - Reiniciado `transition-delay: 0ms` en `.reveal-up:not(.is-visible)` y mantenido el fallback permanente visible bajo `@media (prefers-reduced-motion: reduce)`.
+- **Línea Vertical de Seguimiento GPU (`src/components/ScrollProgressRail.tsx`):**
+  - Creado riel vertical acelerado por GPU (`passive: true` + `requestAnimationFrame`) que actualiza `transform: scaleY(progress)` (`transform-origin: top`) sobre pista base `w-[2px]` (`#CBD5E1`/`#E2E8F0`), línea degradada `from-[#2563EB] via-[#1D4ED8] to-[#10B981]` y punta luminosa pulsante de `8px` que avanza y retrocede en tiempo real con el scroll.
+  - En Desktop y Tablet (`>= 768px`) incluye nodos interactivos alineados al riel (`Inicio`, `Diagnóstico`, `Cómo funciona`, `Soluciones`, `Planes`, `FAQ`) que se iluminan al alcanzarse, se apagan al retroceder y permiten navegación suave por clic. En móvil (`< 768px`) muestra riel ultra-fino pegado a `left-1.5` sin nodos de texto (`0 px` overflow).
+- **Integración Aislada (`src/App.tsx`):**
+  - Montado `<ScrollProgressRail />` únicamente dentro de la vista pública Landing (`/`, `/portal`), confirmado ausente en `/dashboard`, `/admin`, `/sesion/:code` y `/postular`.
+
+### Verificación técnica (Quality Gates + Playwright)
+- `npm run lint` (`tsc --noEmit`): **0 errores**.
+- `npm test`: **48/48 pruebas aprobadas** (`fail 0`).
+- `npm run build` (`vite build`): **0 errores** · chunk principal `408.27 kB` (`gzip: 94.92 kB`, `< 500 kB`).
+- `npm run factory:gate`: clasificación determinista evaluada sin tocar rutas, tarifas, pagos ni paneles privados.
+- Playwright (`1440×900`, Lenovo Tab P12 `1280×800` / `800×1280`, Motorola Signature `390×844`): **`0 px` overflow horizontal**, bidireccionalidad de `.reveal-up` y `scaleY` (`0 → 0.99 → 0`) verificadas, nodos `1 → 6 → 1` y aislamiento de rutas confirmado.
+
+---
+
+## [2026-11-28] · v3.5 Interacciones y Animaciones Editoriales de Alta Conversión en Portal de Clientes
+### Cambios implementados (5 bloques · Sin librerías externas de animación)
+- **Motor Ligero de Scroll-Reveal y Micro-Animaciones (`src/hooks/useScrollReveal.ts`, `src/index.css`, `src/components/ScrollReveal.tsx`):**
+  - Creado hook `useScrollReveal(options)` con `IntersectionObserver` (`threshold: 0.12`, `rootMargin: '0px 0px -40px 0px'`, `once: true`) y fallback inmediato cuando `prefers-reduced-motion: reduce` está activo o el nodo ya se encuentra en el viewport inicial.
+  - Definidas utilidades CSS con curva `cubic-bezier(0.16, 1, 0.3, 1)`: `.reveal-up` (`500ms`), escalonamiento `.stagger-1`–`.stagger-4` (`65ms`–`260ms`), `.cta-arrow-shift` (`translateX(4px)` en `200ms`), `.accordion-panel` (`grid-template-rows: 0fr → 1fr` en `280ms`), `.wizard-stage-enter` (`260ms`) y `.assistant-focus-ring` (`900ms`).
+  - Eliminados/desactivados loops continuos pesados (`blur-xl` + `animate-perspective-shadow`, `animate-card-sheen`, órbitas y flotaciones perpetuas en viewports táctiles `<= 1023px`) para garantizar 60 fps en Lenovo Tab P12 y Motorola Signature.
+- **Hero Limpio y Navegación Anclada Suave (`src/components/HeroSection.tsx`, `src/App.tsx`):**
+  - Entrada escalonada `.stagger-1`–`.stagger-4` en ceja, titular, subtítulo, tarjeta demo interactiva, carrusel, CTAs y accesos rápidos diarios táctiles (`active:scale-[0.98]`, `hover:border-[#2563EB]`).
+  - `.cta-arrow-shift` en CTA primario (`Iniciar diagnóstico →`) con desplazamiento suave a `#diagnostico` y pulso de foco `.assistant-focus-ring` en `diagnostic-assistant-card`. Eliminado doble envoltorio `duration-1000` en `src/App.tsx`.
+- **Transiciones Inline en el Asistente (`src/components/DiagnosticWizard.tsx`, `src/App.tsx`):**
+  - Transiciones `260ms` `.wizard-stage-enter` al alternar pasos del triaje, mostrar respuesta `ai-receptionist-result` y abrir selector de tarifas.
+  - Confirmación inline animada (`¡Listo! Ticket RS-XXXX creado — Abriendo tu Sala de Conexión...`) con check esmeralda `.animate-scale-up-check` y botón de respaldo `"Abrir sala ahora"` antes de navegar a `/sesion/:code`.
+- **Rejillas Escalonadas, Bloque de Confianza y Acordeón FAQ (`src/components/LandingSections.tsx`, `src/components/FaqSection.tsx`):**
+  - `useScrollReveal` + `.stagger-1`–`.stagger-4` en *Cómo funciona*, *garantías operativas*, *soluciones técnicas* y *tarjetas de precios* (con transición suave al alternar *Clientes Finales* vs *Empresas SaaS* y filtros de categoría).
+  - Bloque *"Tu equipo. Tus decisiones."* con reveal limpio y micro-checks `#10B981` escalonados.
+  - `FaqSection.tsx` migrado a `.accordion-panel` (`grid-template-rows: 0fr → 1fr`) cubriendo pre-autorización *"si no se resuelve, no pagas"*, privacidad sin contraseñas por chat, conexión rápida con RustDesk y cancelación en 1 clic, con navegación completa por teclado (`aria-expanded`, `aria-controls`, `role="region"`).
+
+### Verificación técnica (Quality Gates + Revisores UI/UX)
+- `npm run lint` (`tsc --noEmit`): **0 errores**.
+- `npm test`: **48/48 pruebas aprobadas** (`fail 0`).
+- `npm run build` (`vite build`): **0 errores** · chunk principal `dist/assets/index-*.js` = **`401.78 kB`** (`gzip: 93.36 kB`, `< 500 kB`).
+- `npm run factory:gate`: clasificación determinista **MEDIO** (sin tocar rutas, tarifas, `+18`, pasarelas, `server.ts` ni `supabase/schema.sql`).
+- Playwright (`1440×900`, Lenovo Tab P12 `1280×800` / `800×1280`, Motorola Signature `390×844`): **`0 px` overflow horizontal**, `44/44` reveals visibles al hacer scroll, foco Hero→`#diagnostico` y acordeón FAQ verificados, **`0` errores de consola**.
+
+---
+
+## [2026-11-27] · v3.4 Misión Software Factory Autónoma — Guías Interactivas Contextuales por Rol, Animaciones y Quality Gates Completos
+### Cambios implementados
+- **Guías Interactivas Contextuales (`src/components/ContextualQuickGuide.tsx`, `HeroSection.tsx`, `DashboardOverview.tsx`, `AdminPanelView.tsx`):**
+  - Implementado componente reutilizable `ContextualQuickGuide` que provee un recorrido rápido interactivo de 3 pasos específico para cada rol (`client`, `technician`, `admin`), totalmente descartable (`dismissible`) con persistencia en `localStorage`.
+  - Integrado en la página principal (`/` / Hero para Clientes), en el Centro de Operaciones (`/dashboard` para Especialistas) y en el Panel Ejecutivo (`/admin` para Propietarios/Admins).
+- **Consolidación y Auditoría Autónoma Completa:**
+  - Verificación exhaustiva de flujos autónomos de extremo a extremo para los 3 actores sin fricción ni callejones sin salida.
+  - Respeto estricto de preferencias de accesibilidad (`prefers-reduced-motion`) y optimización de paquetes para mantener el chunk principal por debajo de 500 kB.
+
+### Verificación técnica (Quality Gates)
+- `npm run lint` (`tsc --noEmit`): **0 errores**.
+- `npm test`: **48/48 pruebas aprobadas** (`fail 0`).
+- `npm run build` (`vite build`): **0 errores** · chunk principal `399.23 kB` (`< 500 kB`).
+- `npm run factory:gate`: clasificación determinista **ALTO** confirmada.
+
+---
+
+## [2026-11-27] · v3.3 Panel Ejecutivo Aislado (`/admin`) — Finanzas, Planes CRUD, Comisiones por Rol, Analítica GDPR y Telemetría en Vivo (`ADR-07`)
+### Cambios implementados
+- **Enrutado Aislado con `React.lazy()` y Guardia RBAC Fail-Closed (`src/App.tsx`, `src/utils/ticketLogic.ts`, `src/utils/adminLogic.ts`, `src/components/admin/AdminPanelView.tsx`, `Header.tsx`, `DashboardSidebar.tsx`, `TechPortalView.tsx`):**
+  - Creada ruta `/admin` empaquetada en chunk diferido (`AdminPanelView-*.js`), manteniendo el chunk principal en `399.27 kB` (`< 500 kB`).
+  - Guardia RBAC estricta (`canAccessAdminPanel`): solo permite acceso a usuarios autenticados activos con rol `'owner'` o `'admin'`; bloquea `'technician'`, `'supervisor'`, `'client'`, suspendidos y anónimos mostrando una pantalla limpia de acceso restringido.
+  - Enlaces discretos **"Panel Ejecutivo"** en `Header.tsx` y **"Panel Ejecutivo (/admin)"** en `DashboardSidebar.tsx` visibles únicamente para `owner`/`admin`.
+- **5 Módulos Ejecutivos (`src/components/admin/`):**
+  - `AdminFinanceTab.tsx`: KPIs financieros reales (Pagado, Pre-autorizado, Comisiones pasarela, Utilidad neta, Cuentas por pagar 48 h vs. Listo), Disponibilidad de fuerza técnica, Sesiones activas, Historial de pagos filtrable y Liquidación por lotes (`paid_out`) con registro en `audit_logs`.
+  - `AdminPlansTab.tsx`: CRUD completo de `service_plans` (crear, editar, duplicar, activar/desactivar, eliminar con confirmación inline sin `window.alert`/`window.confirm`), tramos de volumen (`tier_min_volume`–`tier_max_volume`) y simulador en vivo de precio y pasarela.
+  - `AdminCommissionsAccessTab.tsx`: Matriz editable de `commission_rules` diferenciada por `member_type` (`internal`, `freelancer`, `network`) + volumen mensual sobre neto, Simulador de Reparto Neto en vivo y gestión RBAC integrada con invitaciones de 72 h (`createDirectTeamInvite`) y protección anti-degradación de `owner`.
+  - `AdminAnalyticsTab.tsx` + `src/utils/analyticsTracker.ts`: Tracking de interacción estrictamente condicionado a `rs365_cookie_consent`, instrumentado en Hero, `DiagnosticWizard`, selección de planes y `ConnectionRoom`, con KPIs, reparto por dispositivo, Top Elementos Clicados y Embudo de Conversión de 5 etapas.
+  - `AdminTelemetryTab.tsx` + `GET /api/admin/telemetry` en `server.ts`: Endpoint protegido (`requireOperatorAuth` + `requireAdminOrOwnerRole`) con métricas Node.js OS (`node:os`), buffer circular de latencia/errores HTTP y ping con conteos exactos a Supabase, polling configurable (`5s`/`15s`/`Pausado`) y gráfico SVG ligero de 20 muestras.
+- **SQL Idempotente, TDD y Risk Gate (`supabase/schema.sql`, `src/utils/adminLogic.test.ts`, `src/server/server.test.ts`, `scripts/factory-risk-gate.mjs`):**
+  - Añadidas tablas idempotentes `public.service_plans`, `public.commission_rules` y `public.behavioral_events` con UUID v4 y políticas RLS estrictas en `supabase/schema.sql` (Sección 18).
+  - Clasificado `src/utils/adminLogic.ts` como riesgo **ALTO** en `scripts/factory-risk-gate.mjs`.
+  - Ciclo TDD estricto (*Rojo → Verde*): 4 pruebas unitarias en `src/utils/adminLogic.test.ts` + prueba HTTP RBAC de `GET /api/admin/telemetry` en `src/server/server.test.ts`.
+
+### Verificación técnica (Quality Gates)
+- `npm run lint` (`tsc --noEmit`): **0 errores**.
+- `npm test`: **48/48 pruebas aprobadas** (`fail 0`).
+- `npm run build` (`vite build`): **0 errores** · chunk principal `399.27 kB` (`< 500 kB`) · chunk lazy `AdminPanelView` `129.40 kB`.
+- `npm run factory:gate`: clasificación determinista **ALTO** confirmada (`src/utils/adminLogic.ts`, `server.ts`, `supabase/schema.sql`).
+- Playwright (`1440×900`, `1280×800`, `390×844`): `0 px` overflow horizontal, ocultamiento RBAC verificado y `0` errores de consola.
+
+---
+
+## [2026-11-27] · v3.2 Cierre de Checklist (`SI-04`) y Precios Automáticos en Moneda Local por Área Geográfica
+### Cambios implementados
+- **Checklist y Gobernanza V3 (`.agent/rules/00-factory-standards.md`, `.agent/skills/security-reviewer/SKILL.md`, `docs/egm/04_FACTORY_METRICS.md`):**
+  - Promovida la regla de automejora **`SI-04`** (paridad obligatoria entre `supabase/schema.sql` y las migraciones en `supabase/migrations/` en cada cambio SQL, validando `REVOKE SELECT` + `GRANT SELECT (cols)` sin `client_session_token` y cálculo `+18` en `handle_new_user()`).
+  - Registrada aprobación de Puerta 2 sobre los parches `v3.1` (`supabase/schema.sql` listo para ejecución idempotente en Supabase SQL Editor).
+- **Motor de Moneda Local Geográfica (`src/utils/currency.ts`, `src/context/CurrencyContext.tsx`, `server.ts`, `src/main.tsx`):**
+  - Añadido soporte automático para **16 divisas** (`USD`, `EUR`, `MXN`, `COP`, `PEN`, `CLP`, `ARS`, `BRL`, `CRC`, `DOP`, `GTQ`, `UYU`, `BOB`, `PYG`, `CAD`, `GBP`) mediante detección escalonada: cabeceras geo-IP de CDN/proxy (`cf-ipcountry`, `x-vercel-ip-country`, `x-appengine-country`, `x-country-code`, `x-geo-country`) → `Accept-Language` → zona horaria IANA y `navigator.language` en navegador.
+  - Creado endpoint público `GET /api/public/geo-currency` en `server.ts` con actualización de tipos de cambio vía `open.er-api.com` (caché 12 h, timeout 1.8 s y tasas de respaldo seguras).
+  - Preservada intacta la **facturación oficial en USD** en servidor (`$15/$29/$39`, Pyme `$39/$79`, `ADR-02`/`ADR-06`), mostrando siempre la equivalencia transparente (`≈ $15 USD · tarifa oficial`).
+- **Superficies Localizadas y Selector Accesible (`Header.tsx`, `HeroSection.tsx`, `LandingSections.tsx`, `DiagnosticWizard.tsx`, `ConnectionRoom.tsx`):**
+  - Integrado selector de moneda en `Header.tsx` (escritorio y cajón móvil) y barra de precios en `LandingSections.tsx` con persistencia en `localStorage` (`rs365_currency_pref_v1`).
+  - Localizadas tarifas en Hero, tarjetas Puntual/Pyme/SaaS, `DiagnosticWizard` y resumen de checkout en `ConnectionRoom` (p. ej. `$53.600 COP`, `$139.400 COP / mes` sin prefijos duplicados).
+  - Verificación visual real en Playwright (`1440×900` y `390×844`): `0 px` overflow horizontal y `0` errores de consola.
+
+### Verificación técnica (Quality Gates)
+- `npm run lint` (`tsc --noEmit`): **0 errores**.
+- `npm test`: **42/42 pruebas aprobadas** (`fail 0`, incluyendo pruebas unitarias de `src/utils/currency.ts` y pruebas HTTP de `/api/public/geo-currency`).
+- `npm run build` (`vite build`): **0 errores, 0 advertencias** · chunk principal `< 500 kB`.
+
+---
+
+## [2026-11-27] · v3.1 Auditoría Integral de Plataforma (Orquestación Factory Engineering V3)
+### Diagnóstico y remediaciones TDD aplicadas (Ciclo 1 → Ciclo 2: 4/4 PASS)
+- **Seguridad SQL y Paridad RLS (`supabase/schema.sql` · `SEC-01`):** Sincronizado el esquema maestro de forma 100 % no destructiva e idempotente con `20261124000000_launch_hardening_and_parity.sql`:
+  - `claim_ticket_atomically` filtra `anonymized_at is null` y retorna `to_jsonb(v_ticket) - 'client_session_token'`.
+  - Sustituido `grant select on public.tickets to authenticated` amplio por `revoke select` + `grant select (...)` por columna excluyendo `client_session_token` e incluyendo todas las columnas de `ADR-06` y NDA (`client_nda_version`, `client_nda_accepted_at` añadidas con `add column if not exists`).
+  - `handle_new_user()` calcula `is_adult_verified` estrictamente en SQL a partir de `birth_date <= (current_date - interval '18 years')::date` en lugar de confiar en metadatos del cliente.
+  - `update_ticket_as_staff` purga automáticamente `rustdesk_id = null` al resolver tickets con agente temporal; eliminadas definiciones duplicadas de `is_org_member` e `is_org_admin`.
+- **Seguridad de Pagos Authorize/Capture/Void e IA (`server.ts`, `src/server/server.test.ts` · `SEC-02a/b`):**
+  - Ciclo TDD estricto (*Rojo → Verde*): añadida prueba HTTP real verificando rechazo `403` sin token, anti-spoofing de `monthlyResolvedCount`, idempotencia `alreadyCaptured`/`alreadyVoided` (`200`) y conflictos de estado (`409` al anular un ticket ya pagado o capturar uno anulado).
+  - En `POST /api/payments/capture`, el conteo mensual resuelto del técnico se calcula exclusivamente en servidor (ignorando `req.body.monthlyResolvedCount`) y prevalecen `ticket.payment_authorization_id` y `ticket.payment_gateway` persistidos en servidor.
+  - Delimitación `<user_input>...</user_input>` añadida en `/api/ai/report` y `/api/ai/assistant` en paridad con `/api/ai/receptionist`.
+- **Calidad de Código, Risk Gate y Pulido UI (`scripts/factory-risk-gate.mjs`, `scripts/factory-risk-gate.test.mjs`, `TechnicianEarningsChart.tsx`, `supportAdapter.ts`, `src/index.css` · `CODE-01/02`):**
+  - Añadido `src/utils/techEvaluation.ts` a la clasificación de riesgo **ALTO** en `factory-risk-gate.mjs` (TDD Rojo → Verde).
+  - Eliminados los 2 usos de `any` explícito restantes (`0` coincidencias en `src/` y `server.ts`).
+  - Añadida `.animate-scale-up-check` a `@media (prefers-reduced-motion: reduce)` en `src/index.css`.
+  - Verificación multi-dispositivo real con Playwright (`1440×900`, Lenovo Tab P12 `1280×800` / `800×1280`, móvil `390×844`, `/sesion/RS-NOEXISTE` y `/postular`): `0 px` overflow horizontal, `0` errores de consola y `0` vulnerabilidades en `bun audit` (307 paquetes).
+
+### Verificación técnica (Quality Gates)
+- `npm run lint` (`tsc --noEmit`): **0 errores**.
+- `npm test`: **40/40 pruebas aprobadas** (`fail 0`).
+- `npm run build` (`vite build`): **0 errores, 0 advertencias** · chunk principal `dist/assets/index-Cuh1CFid.js` = **`302.62 kB`** (`gzip: 68.86 kB`, `< 500 kB`).
+- `npm run factory:gate`: **0 errores** (clasificación determinista ALTO verificada incluyendo `src/utils/techEvaluation.ts`).
+
+---
+
 ## [2026-11-27] · v3.0 Upgrade Definitivo a Factory Engineering V3 (Infraestructura de Fábrica)
 ### Cambios implementados (6 bloques · Sin modificar UI ni lógica de negocio de RS365)
 - **Bloque 1 · Enrutamiento de Modelos y Experimentos (`.agent/rules/02-model-routing.md`):** Definida matriz de asignación entre modelos rápidos/económicos (copy, CSS, refactor menor, `code-reviewer`) y modelos de alto razonamiento (arquitectura, SQL/RLS, `server.ts` pagos, `security-reviewer` con modelo distinto al Builder y `factory-approver`), más regla de experimentación controlada de 1 sola variable por experimento comparando coste vs. calidad.

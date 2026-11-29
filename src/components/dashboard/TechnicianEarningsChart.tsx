@@ -224,7 +224,10 @@ export function TechnicianEarningsChart({
               tickFormatter={(val) => `$${val}`}
             />
             <Tooltip
-              formatter={(value: any) => [`$${Number(value || 0).toFixed(2)} USD`, '']}
+              formatter={(value: number | string | ReadonlyArray<number | string> | undefined) => [
+                `$${Number(Array.isArray(value) ? value[0] : (value ?? 0)).toFixed(2)} USD`,
+                '',
+              ]}
               contentStyle={{
                 backgroundColor: '#0F172A',
                 border: 'none',

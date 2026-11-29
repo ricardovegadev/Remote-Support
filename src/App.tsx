@@ -10,10 +10,17 @@ import { Header } from './components/Header';
 import { HeroSection } from './components/HeroSection';
 import { LandingSections } from './components/LandingSections';
 import type { LegalDocTab } from './components/LegalDocsModal';
-import { ScrollReveal } from './components/ScrollReveal';
+import { ScrollProgressRail } from './components/ScrollProgressRail';
 import { StickySectionNav } from './components/StickySectionNav';
 import { FEATURE_FLAGS } from './config/features';
 import { getSupabaseClient, isSupabaseConfigured } from './lib/supabaseClient';
+import {
+  applyTechnicianSanction,
+  fetchAiInteractionsForAdmin,
+  fetchPolicyInfractionsForAdmin,
+  loadAiInteractions,
+  loadPolicyInfractions,
+} from './services/governanceService';
 import { updateTeamMemberAccess } from './services/technicianApplicationService';
 
 const AuthModal = lazy(() =>
@@ -49,6 +56,7 @@ const TicketLookupModal = lazy(() =>
     default: m.TicketLookupModal,
   }))
 );
+const AdminPanelView = lazy(() => import('./components/admin/AdminPanelView'));
 import {
   haveRecordsChanged,
   haveTicketsChanged,
@@ -58,16 +66,22 @@ import {
 import type {
   AgentInstallType,
   AiAgentConfig,
+  AiInteractionRecord,
   AppView,
   AuditLogEntry,
+  BehavioralEventRecord,
   ClientDevice,
+  CommissionRuleRecord,
   DispatchMode,
   IssueCategory,
   MemberTierType,
   Organization,
   OrganizationMember,
+  PolicyInfractionRecord,
   RemoteSessionRecord,
   ResolutionOutcome,
+  SanctionActionType,
+  ServicePlanRecord,
   ServiceTier,
   SupportTicket,
   TechnicianAvailability,
@@ -77,12 +91,22 @@ import type {
   UserAccountProfile,
   WizardDraft,
 } from './types/support';
+import {
+  loadBehavioralEvents,
+  trackBehaviorEvent,
+} from './utils/analyticsTracker';
 import { readCookieConsent } from './utils/cookieConsent';
 import {
+  applyClientPriceAdjustmentDecision,
+  buildConnectionPausePatch,
+  buildHardwareFaultClosure,
+  createPriceAdjustmentProposal,
   createTicketFromDraft,
+  generateUuid,
   getServiceTierPriceUsd,
   INITIAL_WIZARD_DRAFT,
   parseAppRoute,
+  shouldRedirectLegacySpecialistsPath,
 } from './utils/ticketLogic';
 
 const PUBLIC_PORTAL_ORG_ID = '00000000-0000-4000-8000-000000000001';
@@ -162,6 +186,21 @@ export default function App() {
   const [payouts, setPayouts] = useState<TechnicianPayoutRecord[]>(() =>
     supportAdapter.loadTechnicianPayouts()
   );
+  const [servicePlans, setServicePlans] = useState<ServicePlanRecord[]>(() =>
+    supportAdapter.loadServicePlans()
+  );
+  const [commissionRules, setCommissionRules] = useState<CommissionRuleRecord[]>(() =>
+    supportAdapter.loadCommissionRules()
+  );
+  const [behavioralEvents, setBehavioralEvents] = useState<BehavioralEventRecord[]>(() =>
+    loadBehavioralEvents()
+  );
+  const [aiInteractions, setAiInteractions] = useState<AiInteractionRecord[]>(() =>
+    loadAiInteractions()
+  );
+  const [policyInfractions, setPolicyInfractions] = useState<PolicyInfractionRecord[]>(() =>
+    loadPolicyInfractions()
+  );
 
   const [tickets, setTickets] = useState<SupportTicket[]>(() =>
     supportAdapter.loadTickets()
@@ -184,6 +223,7 @@ export default function App() {
       : 'idle'
   );
   const [roomAccessError, setRoomAccessError] = useState<string | null>(null);
+  const [recoveryResumedNotice, setRecoveryResumedNotice] = useState<string | null>(null);
 
   const [currentUser, setCurrentUser] = useState<UserAccountProfile | null>(() =>
     supportAdapter.loadUserProfile()
@@ -196,57 +236,7 @@ export default function App() {
   );
 
   const [isHydratingSession, setIsHydratingSession] = useState<boolean>(false);
-  const heroSectionRef = useRef<HTMLDivElement | null>(null);
-  const wizardSectionRef = useRef<HTMLDivElement | null>(null);
-  const landingSectionRef = useRef<HTMLDivElement | null>(null);
-  const faqSectionRef = useRef<HTMLDivElement | null>(null);
-
-  const [visibleSections, setVisibleSections] = useState({
-    hero: true,
-    wizard: false,
-    landing: false,
-    faq: false,
-  });
-
-  useEffect(() => {
-    if (activeView !== 'landing') return;
-    if (typeof window === 'undefined' || typeof IntersectionObserver !== 'function') {
-      setVisibleSections({ hero: true, wizard: true, landing: true, faq: true });
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            const id = entry.target.getAttribute('data-section-id');
-            if (id) {
-              setVisibleSections((prev) => ({ ...prev, [id]: true }));
-            }
-          }
-        });
-      },
-      {
-        threshold: 0.05,
-        rootMargin: '0px 0px -40px 0px',
-      }
-    );
-
-    const nodes = [
-      heroSectionRef.current,
-      wizardSectionRef.current,
-      landingSectionRef.current,
-      faqSectionRef.current,
-    ];
-
-    nodes.forEach((node) => {
-      if (node) observer.observe(node);
-    });
-
-    return () => {
-      observer.disconnect();
-    };
-  }, [activeView]);
+  const landingContainerRef = useRef<HTMLDivElement | null>(null);
 
   const syncRequestSeqRef = useRef(0);
   const ticketsRef = useRef<SupportTicket[]>(tickets);
@@ -299,7 +289,28 @@ export default function App() {
       }));
     }
 
+    if (
+      FEATURE_FLAGS.ENABLE_TECHNICIAN_RECRUITMENT &&
+      shouldRedirectLegacySpecialistsPath(window.location.pathname)
+    ) {
+      window.history.replaceState(
+        window.history.state,
+        '',
+        `/red-especialistas${window.location.search}${window.location.hash}`
+      );
+    }
+
     const onPopState = () => {
+      if (
+        FEATURE_FLAGS.ENABLE_TECHNICIAN_RECRUITMENT &&
+        shouldRedirectLegacySpecialistsPath(window.location.pathname)
+      ) {
+        window.history.replaceState(
+          window.history.state,
+          '',
+          `/red-especialistas${window.location.search}${window.location.hash}`
+        );
+      }
       const parsed = resolveAppRoute(window.location.pathname);
       if (parsed.view === 'connection_room' && parsed.ticketCode) {
         consumeRoomTokenFromUrl(parsed.ticketCode);
@@ -323,6 +334,80 @@ export default function App() {
     setRoomAccessError(null);
 
     void (async () => {
+      if (typeof window !== 'undefined') {
+        const searchParams = new URLSearchParams(window.location.search);
+        const recoveryTokenParam = searchParams.get('recovery_token')?.trim();
+        if (recoveryTokenParam) {
+          searchParams.delete('recovery_token');
+          const nextSearch = searchParams.toString();
+          const cleanedUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+          window.history.replaceState(window.history.state, '', cleanedUrl);
+
+          try {
+            const resumeRes = await fetch(
+              `/api/tickets/${encodeURIComponent(activeTicketCode)}/resume`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ recovery_token: recoveryTokenParam }),
+              }
+            );
+            const resumeJson = (await resumeRes.json()) as {
+              ok?: boolean;
+              error?: string;
+              clientSessionToken?: string;
+              ticket?: SupportTicket;
+              messages?: TicketMessage[];
+            };
+            if (cancelled) return;
+            if (!resumeRes.ok || !resumeJson.ok || !resumeJson.ticket) {
+              setRoomAccessState('denied');
+              setRoomAccessError(
+                resumeJson.error ??
+                  'El enlace de recuperación expiró o no es válido para esta sala.'
+              );
+              return;
+            }
+            if (resumeJson.clientSessionToken) {
+              supportAdapter.saveRoomToken(activeTicketCode, resumeJson.clientSessionToken);
+            }
+            const resumedTicket = resumeJson.ticket;
+            setTickets((prev) => {
+              const merged = sortTicketsDeterministically([
+                resumedTicket,
+                ...prev.filter(
+                  (t) =>
+                    t.id !== resumedTicket.id &&
+                    String(t.ticket_code).toUpperCase() !==
+                      String(resumedTicket.ticket_code).toUpperCase()
+                ),
+              ]);
+              supportAdapter.saveTickets(merged);
+              return merged;
+            });
+            if (Array.isArray(resumeJson.messages) && resumeJson.messages.length > 0) {
+              const incoming = resumeJson.messages;
+              setMessages((prev) => {
+                const incomingIds = new Set(incoming.map((m) => m.id));
+                return [...prev.filter((m) => !incomingIds.has(m.id)), ...incoming];
+              });
+            }
+            setRecoveryResumedNotice(
+              'Tu sesión se reanudó correctamente desde el enlace de recuperación. Restauramos tu historial de chat y notificamos al especialista.'
+            );
+            setRoomAccessState('authorized');
+            return;
+          } catch {
+            if (cancelled) return;
+            setRoomAccessState('denied');
+            setRoomAccessError(
+              'No se pudo validar el enlace de recuperación. Verifica tu conexión e intenta nuevamente.'
+            );
+            return;
+          }
+        }
+      }
+
       const storedToken = supportAdapter.getRoomToken(activeTicketCode);
       let operatorAccessToken: string | null = null;
       if (!storedToken && isSupabaseConfigured()) {
@@ -424,7 +509,7 @@ export default function App() {
               haveRecordsChanged(prev, nextMembers) ? nextMembers : prev
             );
           }
-          if (res.data.tickets && res.data.tickets.length > 0) {
+          if (Array.isArray(res.data.tickets)) {
             const dedupedById = new Map<string, SupportTicket>();
             for (const ticket of res.data.tickets) {
               dedupedById.set(ticket.id, ticket);
@@ -627,11 +712,17 @@ export default function App() {
       navigateToRoute('/', 'landing', null);
       return;
     }
-    navigateToRoute('/postular', 'technician_apply', null);
+    navigateToRoute('/red-especialistas', 'technician_apply', null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleStartDiagnostic = () => {
+    trackBehaviorEvent({
+      route: '/',
+      eventType: 'hero_click',
+      elementId: 'hero-start-diagnostic',
+      elementLabel: 'Iniciar diagnóstico',
+    });
     setWizardErrors({});
     setWizardDraft((prev) => ({
       ...prev,
@@ -657,6 +748,13 @@ export default function App() {
       handleStartDiagnostic();
       return;
     }
+    trackBehaviorEvent({
+      route: '/',
+      eventType: 'hero_click',
+      elementId: 'hero-quick-symptom',
+      elementLabel: payload.category ?? cleanSymptom.slice(0, 48),
+      metadata: { category: payload.category ?? null },
+    });
     setWizardErrors({});
     setWizardDraft((prev) => ({
       ...prev,
@@ -683,6 +781,13 @@ export default function App() {
       (billingMode === 'one_time' && wizardDraft.serviceTier.startsWith('Pyme')
         ? 'Express $15'
         : wizardDraft.serviceTier);
+    trackBehaviorEvent({
+      route: '/',
+      eventType: 'plan_select',
+      elementId: `plan-${resolvedTier.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      elementLabel: `${resolvedTier} (${category})`,
+      metadata: { billingMode, category },
+    });
     const shouldLockTier = Boolean(serviceTier) || billingMode === 'pyme_monthly';
     setWizardErrors({});
     setWizardDraft((prev) => ({
@@ -710,6 +815,15 @@ export default function App() {
   };
 
   const handleChangeWizardDraft = (patch: Partial<WizardDraft>) => {
+    if (patch.step && patch.step !== wizardDraft.step) {
+      trackBehaviorEvent({
+        route: '/',
+        eventType: 'wizard_step',
+        elementId: `wizard-step-${patch.step}`,
+        elementLabel: `Diagnóstico Paso ${patch.step}`,
+        metadata: { step: patch.step },
+      });
+    }
     setWizardDraft((prev) => ({ ...prev, ...patch }));
   };
 
@@ -756,12 +870,24 @@ export default function App() {
       PUBLIC_PORTAL_ORG_ID
     );
     if (!created) return;
-    navigateToRoute(
-      `/sesion/${created.ticket_code}`,
-      'connection_room',
-      created.ticket_code
-    );
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    trackBehaviorEvent({
+      route: `/sesion/${created.ticket_code}`,
+      eventType: 'wizard_step',
+      elementId: 'wizard-submit-ticket',
+      elementLabel: `Ticket creado (${created.service_tier})`,
+      metadata: { serviceTier: created.service_tier, os: created.os_type },
+    });
+    return {
+      ticketCode: created.ticket_code,
+      openRoom: () => {
+        navigateToRoute(
+          `/sesion/${created.ticket_code}`,
+          'connection_room',
+          created.ticket_code
+        );
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      },
+    };
   };
 
   const getTicketScope = (ticketId: string) => {
@@ -1120,9 +1246,6 @@ export default function App() {
       supportAdapter.getRoomToken(target.ticket_code) ||
       target.client_session_token;
     const techId = target.assigned_technician_id ?? target.assigned_to;
-    const techMember = techId
-      ? members.find((m) => m.user_id === techId || m.id === techId)
-      : undefined;
 
     try {
       const captureRes = await fetch('/api/payments/capture', {
@@ -1138,8 +1261,6 @@ export default function App() {
           feedback,
           gateway: target.payment_gateway ?? 'stripe',
           authorizationId: target.payment_authorization_id ?? undefined,
-          amountUsd: getServiceTierPriceUsd(target.service_tier),
-          monthlyResolvedCount: techMember?.resolved_count ?? 0,
         }),
       });
       if (!captureRes.ok && isSupabaseConfigured()) {
@@ -1262,10 +1383,6 @@ export default function App() {
   const handleAdminAutoCapture = async (ticketId: string): Promise<void> => {
     const target = tickets.find((t) => t.id === ticketId);
     if (!target) return;
-    const techId = target.assigned_technician_id ?? target.assigned_to;
-    const techMember = techId
-      ? members.find((m) => m.user_id === techId || m.id === techId)
-      : undefined;
 
     try {
       const headers = await getOperatorAuthHeaders();
@@ -1276,8 +1393,6 @@ export default function App() {
           ticketCode: target.ticket_code,
           gateway: target.payment_gateway ?? 'stripe',
           authorizationId: target.payment_authorization_id ?? undefined,
-          amountUsd: getServiceTierPriceUsd(target.service_tier),
-          monthlyResolvedCount: techMember?.resolved_count ?? 0,
         }),
       });
       if (!res.ok && isSupabaseConfigured()) {
@@ -1434,6 +1549,571 @@ export default function App() {
     }
     setPersistenceError(null);
     setTickets(result.data);
+  };
+
+  const handleReassignTicket = async (payload: {
+    ticketId: string;
+    nextTechId: string | null;
+    nextTechName: string | null;
+    nextTechSpecialty: string | null;
+    handoverNotes: string;
+  }): Promise<{ ok: boolean; error?: string; summary?: string }> => {
+    const target = tickets.find((t) => t.id === payload.ticketId);
+    if (!target) {
+      return { ok: false, error: 'No se encontró el ticket seleccionado.' };
+    }
+
+    let serverHandoverMessage: TicketMessage | null = null;
+    let resolvedNextTechName = payload.nextTechName;
+    let resolvedNextTechSpecialty = payload.nextTechSpecialty;
+    let resolvedStatus: SupportTicket['status'] = payload.nextTechId
+      ? 'in_progress'
+      : target.payment_status === 'authorized' || target.payment_status === 'paid'
+        ? 'ready_to_connect'
+        : 'waiting_payment';
+
+    try {
+      const supabase = getSupabaseClient();
+      const session = supabase ? (await supabase.auth.getSession()).data.session : null;
+      const accessToken = session?.access_token;
+      const res = await fetch(
+        `/api/admin/tickets/${encodeURIComponent(payload.ticketId)}/reassign`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          },
+          body: JSON.stringify({
+            organizationId: target.organization_id,
+            nextTechId: payload.nextTechId,
+            nextTechName: payload.nextTechName,
+            nextTechSpecialty: payload.nextTechSpecialty,
+            handoverNotes: payload.handoverNotes,
+          }),
+        }
+      );
+
+      if (res.ok) {
+        const json = (await res.json().catch(() => null)) as {
+          nextTechName?: string | null;
+          nextTechSpecialty?: string | null;
+          status?: SupportTicket['status'];
+          handoverMessage?: TicketMessage;
+        } | null;
+        if (json?.nextTechName !== undefined) {
+          resolvedNextTechName = json.nextTechName;
+        }
+        if (json?.nextTechSpecialty !== undefined) {
+          resolvedNextTechSpecialty = json.nextTechSpecialty;
+        }
+        if (json?.status) {
+          resolvedStatus = json.status;
+        }
+        if (json?.handoverMessage) {
+          serverHandoverMessage = json.handoverMessage;
+        }
+      } else if (isSupabaseConfigured()) {
+        const err = (await res.json().catch(() => null)) as { error?: string } | null;
+        return {
+          ok: false,
+          error: err?.error ?? 'No se pudo reasignar el ticket en el servidor.',
+        };
+      }
+    } catch {
+      if (isSupabaseConfigured()) {
+        return {
+          ok: false,
+          error: 'Error de red al reasignar el ticket.',
+        };
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const previousAssignee = target.assigned_technician_name || 'Cola prioritaria';
+
+    // Regla de caja: solo mutamos la asignación y el estado operativo; nunca tocamos payment_status ni payouts.
+    const updatedTickets = sortTicketsDeterministically(
+      tickets.map((t) =>
+        t.id === payload.ticketId
+          ? {
+              ...t,
+              assigned_to: payload.nextTechId,
+              assigned_technician_id: payload.nextTechId,
+              assigned_technician_name: resolvedNextTechName,
+              assigned_technician_specialty: resolvedNextTechSpecialty,
+              status: resolvedStatus,
+              claimed_at: payload.nextTechId ? nowIso : null,
+            }
+          : t
+      )
+    );
+    supportAdapter.saveTickets(updatedTickets);
+    setTickets(updatedTickets);
+
+    const handoverText = payload.nextTechId
+      ? `Relevo / Escalamiento técnico (${previousAssignee} → ${resolvedNextTechName ?? 'Especialista Asignado'}): ${payload.handoverNotes}`
+      : `Devuelto a cola prioritaria (desde ${previousAssignee}): ${payload.handoverNotes}`;
+
+    const systemMsg: TicketMessage = serverHandoverMessage ?? {
+      id: generateUuid(),
+      ticket_id: payload.ticketId,
+      sender_role: 'system',
+      message: handoverText,
+      created_at: nowIso,
+    };
+    const nextMessages = messages.some((m) => m.id === systemMsg.id)
+      ? messages
+      : [...messages, systemMsg];
+    supportAdapter.saveMessages(nextMessages);
+    setMessages(nextMessages);
+
+    setAuditLogs(
+      supportAdapter.appendAuditLog({
+        organization_id: target.organization_id,
+        actor_type: 'technician',
+        actor_label: currentUser?.full_name ?? 'Operador',
+        action: payload.nextTechId
+          ? `Reasignó ${target.ticket_code} (${previousAssignee} → ${resolvedNextTechName ?? 'Especialista'}) con notas de traspaso (sin doble cobro)`
+          : `Devolvió ${target.ticket_code} a cola prioritaria con notas de traspaso (sin doble cobro)`,
+        target_ref: target.ticket_code,
+      })
+    );
+    setPersistenceError(null);
+
+    const summary = payload.nextTechId
+      ? `${target.ticket_code} reasignado a ${resolvedNextTechName ?? 'nuevo especialista'} con notas de traspaso (sin doble cobro).`
+      : `${target.ticket_code} devuelto a la cola prioritaria con notas de traspaso (sin doble cobro).`;
+    return { ok: true, summary };
+  };
+
+  const handleProposePriceAdjustment = async (payload: {
+    ticketId: string;
+    proposedTier: ServiceTier;
+    justification: string;
+  }): Promise<{ ok: boolean; error?: string; summary?: string }> => {
+    const target = tickets.find((t) => t.id === payload.ticketId);
+    if (!target) {
+      return { ok: false, error: 'No se encontró el ticket seleccionado.' };
+    }
+    const proposalCheck = createPriceAdjustmentProposal({
+      currentTier: target.service_tier,
+      proposedTier: payload.proposedTier,
+      justification: payload.justification,
+      proposedBy: target.assigned_technician_name || currentUser?.full_name || 'Especialista',
+    });
+    if (!proposalCheck.ok) {
+      return { ok: false, error: proposalCheck.error };
+    }
+
+    let resolvedProposal = proposalCheck.proposal;
+    let serverMsg: TicketMessage | null = null;
+
+    try {
+      const supabase = getSupabaseClient();
+      const session = supabase ? (await supabase.auth.getSession()).data.session : null;
+      const accessToken = session?.access_token;
+      const res = await fetch(
+        `/api/tickets/${encodeURIComponent(payload.ticketId)}/price-adjustment/propose`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          },
+          body: JSON.stringify({
+            proposedTier: payload.proposedTier,
+            justification: payload.justification,
+            proposedBy: target.assigned_technician_name || currentUser?.full_name,
+          }),
+        }
+      );
+      if (res.ok) {
+        const json = (await res.json().catch(() => null)) as {
+          proposal?: SupportTicket['price_adjustment_proposal'];
+          systemMessage?: TicketMessage;
+        } | null;
+        if (json?.proposal) resolvedProposal = json.proposal;
+        if (json?.systemMessage) serverMsg = json.systemMessage;
+      } else if (isSupabaseConfigured()) {
+        const err = (await res.json().catch(() => null)) as { error?: string } | null;
+        return { ok: false, error: err?.error ?? 'No se pudo enviar la propuesta al cliente.' };
+      }
+    } catch {
+      if (isSupabaseConfigured()) {
+        return { ok: false, error: 'Error de red enviando la propuesta de ajuste.' };
+      }
+    }
+
+    const updatedTickets = sortTicketsDeterministically(
+      tickets.map((t) =>
+        t.id === payload.ticketId
+          ? { ...t, price_adjustment_proposal: resolvedProposal }
+          : t
+      )
+    );
+    supportAdapter.saveTickets(updatedTickets);
+    setTickets(updatedTickets);
+
+    const sysMsg: TicketMessage = serverMsg ?? {
+      id: generateUuid(),
+      ticket_id: payload.ticketId,
+      sender_role: 'system',
+      message: `Propuesta de ajuste de tarifa (${resolvedProposal.current_tier} → ${resolvedProposal.proposed_tier}): ${resolvedProposal.justification}. Requiere tu autorización explícita en esta sala.`,
+      created_at: new Date().toISOString(),
+    };
+    const nextMessages = messages.some((m) => m.id === sysMsg.id)
+      ? messages
+      : [...messages, sysMsg];
+    supportAdapter.saveMessages(nextMessages);
+    setMessages(nextMessages);
+
+    setAuditLogs(
+      supportAdapter.appendAuditLog({
+        organization_id: target.organization_id,
+        actor_type: 'technician',
+        actor_label: currentUser?.full_name ?? 'Operador',
+        action: `Propuso ajuste de tarifa en ${target.ticket_code} (${resolvedProposal.current_tier} → ${resolvedProposal.proposed_tier}, pendiente de aprobación del cliente)`,
+        target_ref: target.ticket_code,
+      })
+    );
+    setPersistenceError(null);
+
+    return {
+      ok: true,
+      summary: `Propuesta enviada al cliente (${resolvedProposal.current_tier} → ${resolvedProposal.proposed_tier}). Esperando autorización explícita.`,
+    };
+  };
+
+  const handleClientRespondPriceAdjustment = async (
+    ticketId: string,
+    decision: 'approve' | 'reject'
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const target = tickets.find((t) => t.id === ticketId);
+    if (!target) {
+      return { ok: false, error: 'Ticket no encontrado.' };
+    }
+    const localApplied = applyClientPriceAdjustmentDecision(
+      {
+        service_tier: target.service_tier,
+        price_adjustment_proposal: target.price_adjustment_proposal,
+      },
+      decision,
+      true
+    );
+    if (!localApplied.ok) {
+      return { ok: false, error: localApplied.error };
+    }
+
+    let nextTier = localApplied.service_tier;
+    let nextProposal = localApplied.price_adjustment_proposal;
+    let serverMsg: TicketMessage | null = null;
+
+    try {
+      const roomToken =
+        supportAdapter.getRoomToken(target.ticket_code) ?? target.client_session_token;
+      const res = await fetch(
+        `/api/tickets/${encodeURIComponent(ticketId)}/price-adjustment/respond`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(roomToken ? { 'x-ticket-token': roomToken } : {}),
+          },
+          body: JSON.stringify({ decision }),
+        }
+      );
+      if (res.ok) {
+        const json = (await res.json().catch(() => null)) as {
+          service_tier?: ServiceTier;
+          proposal?: SupportTicket['price_adjustment_proposal'];
+          systemMessage?: TicketMessage;
+        } | null;
+        if (json?.service_tier) nextTier = json.service_tier;
+        if (json?.proposal) nextProposal = json.proposal;
+        if (json?.systemMessage) serverMsg = json.systemMessage;
+      } else if (isSupabaseConfigured()) {
+        const err = (await res.json().catch(() => null)) as { error?: string } | null;
+        return { ok: false, error: err?.error ?? 'No se pudo registrar tu decisión en el servidor.' };
+      }
+    } catch {
+      if (isSupabaseConfigured()) {
+        return { ok: false, error: 'Error de red enviando tu decisión.' };
+      }
+    }
+
+    const updatedTickets = sortTicketsDeterministically(
+      tickets.map((t) =>
+        t.id === ticketId
+          ? {
+              ...t,
+              service_tier: nextTier,
+              price_adjustment_proposal: nextProposal,
+            }
+          : t
+      )
+    );
+    supportAdapter.saveTickets(updatedTickets);
+    setTickets(updatedTickets);
+
+    const sysMsg: TicketMessage = serverMsg ?? {
+      id: generateUuid(),
+      ticket_id: ticketId,
+      sender_role: 'system',
+      message:
+        decision === 'approve'
+          ? `El cliente autorizó explícitamente el ajuste de tarifa a ${nextTier}.`
+          : `El cliente rechazó el ajuste de tarifa y mantiene su plan actual (${nextTier}).`,
+      created_at: new Date().toISOString(),
+    };
+    const nextMessages = messages.some((m) => m.id === sysMsg.id)
+      ? messages
+      : [...messages, sysMsg];
+    supportAdapter.saveMessages(nextMessages);
+    setMessages(nextMessages);
+
+    setAuditLogs(
+      supportAdapter.appendAuditLog({
+        organization_id: target.organization_id,
+        actor_type: 'client',
+        actor_label: target.client_name,
+        action:
+          decision === 'approve'
+            ? `Autorizó ajuste de tarifa en ${target.ticket_code} a ${nextTier}`
+            : `Rechazó ajuste de tarifa en ${target.ticket_code} (mantiene ${nextTier})`,
+        target_ref: target.ticket_code,
+      })
+    );
+    return { ok: true };
+  };
+
+  const handleCloseHardwareFault = async (payload: {
+    ticketId: string;
+    component: string;
+    diagnosis: string;
+    workshopRecommendation: string;
+  }): Promise<{ ok: boolean; error?: string; summary?: string }> => {
+    const target = tickets.find((t) => t.id === payload.ticketId);
+    if (!target) {
+      return { ok: false, error: 'No se encontró el ticket seleccionado.' };
+    }
+    const localClosure = buildHardwareFaultClosure(target, {
+      component: payload.component,
+      diagnosis: payload.diagnosis,
+      workshopRecommendation: payload.workshopRecommendation,
+      technicianName:
+        target.assigned_technician_name || currentUser?.full_name || 'Especialista Remote Support 365',
+    });
+    if (!localClosure.ok) {
+      return { ok: false, error: localClosure.error };
+    }
+
+    let report = localClosure.report;
+    let serverMsg: TicketMessage | null = null;
+
+    try {
+      const supabase = getSupabaseClient();
+      const session = supabase ? (await supabase.auth.getSession()).data.session : null;
+      const accessToken = session?.access_token;
+      const res = await fetch(
+        `/api/tickets/${encodeURIComponent(payload.ticketId)}/hardware-fault`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          },
+          body: JSON.stringify({
+            component: payload.component,
+            diagnosis: payload.diagnosis,
+            workshopRecommendation: payload.workshopRecommendation,
+            technicianName: target.assigned_technician_name || currentUser?.full_name,
+          }),
+        }
+      );
+      if (res.ok) {
+        const json = (await res.json().catch(() => null)) as {
+          report?: SupportTicket['hardware_diagnosis_report'];
+          systemMessage?: TicketMessage;
+        } | null;
+        if (json?.report) report = json.report;
+        if (json?.systemMessage) serverMsg = json.systemMessage;
+      } else if (isSupabaseConfigured()) {
+        const err = (await res.json().catch(() => null)) as { error?: string } | null;
+        return { ok: false, error: err?.error ?? 'No se pudo cerrar por fallo de hardware.' };
+      }
+    } catch {
+      if (isSupabaseConfigured()) {
+        return { ok: false, error: 'Error de red cerrando por fallo de hardware.' };
+      }
+    }
+
+    const updatedTickets = sortTicketsDeterministically(
+      tickets.map((t) =>
+        t.id === payload.ticketId
+          ? {
+              ...t,
+              status: 'closed_hardware_fault' as const,
+              payment_status: 'voided' as const,
+              resolution_outcome: 'hardware_fault' as const,
+              auto_capture_at: null,
+              resolved_at: report.issued_at,
+              resolution_notes: report.report_text,
+              hardware_diagnosis_report: report,
+            }
+          : t
+      )
+    );
+    supportAdapter.saveTickets(updatedTickets);
+    setTickets(updatedTickets);
+    setPayouts((prev) =>
+      supportAdapter.cancelTechnicianPayoutForTicket(payload.ticketId, prev)
+    );
+
+    const sysMsg: TicketMessage = serverMsg ?? {
+      id: generateUuid(),
+      ticket_id: payload.ticketId,
+      sender_role: 'system',
+      message: `Cierre por fallo físico de hardware (${report.component}). Se generó tu Informe Oficial de Diagnóstico y se anuló el cobro ($0.00 USD).`,
+      created_at: report.issued_at,
+    };
+    const nextMessages = messages.some((m) => m.id === sysMsg.id)
+      ? messages
+      : [...messages, sysMsg];
+    supportAdapter.saveMessages(nextMessages);
+    setMessages(nextMessages);
+
+    setAuditLogs(
+      supportAdapter.appendAuditLog({
+        organization_id: target.organization_id,
+        actor_type: 'technician',
+        actor_label: report.technician_name,
+        action: `Cerró ${target.ticket_code} por fallo físico de hardware (${report.component}) · Auto-void $0`,
+        target_ref: target.ticket_code,
+      })
+    );
+    setPersistenceError(null);
+
+    return {
+      ok: true,
+      summary: `Cerrado por Fallo de Hardware (${report.component}) · Auto-void $0 e Informe Oficial emitido.`,
+    };
+  };
+
+  const handleTogglePauseConnection = async (
+    ticketId: string,
+    action: 'pause' | 'resume',
+    reason?: string
+  ): Promise<{ ok: boolean; error?: string; summary?: string }> => {
+    const target = tickets.find((t) => t.id === ticketId);
+    if (!target) {
+      return { ok: false, error: 'No se encontró el ticket seleccionado.' };
+    }
+    const localPause = action === 'pause' ? buildConnectionPausePatch({ reason }) : null;
+    let serverMsg: TicketMessage | null = null;
+    let pausedAt: string | null = localPause?.paused_at ?? null;
+    let reconnectExpiresAt: string | null = localPause?.reconnect_expires_at ?? null;
+    let pauseReason: string | null = localPause?.pause_reason ?? null;
+
+    try {
+      const supabase = getSupabaseClient();
+      const session = supabase ? (await supabase.auth.getSession()).data.session : null;
+      const accessToken = session?.access_token;
+      const res = await fetch(
+        `/api/tickets/${encodeURIComponent(ticketId)}/pause`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          },
+          body: JSON.stringify({ action, reason }),
+        }
+      );
+      if (res.ok) {
+        const json = (await res.json().catch(() => null)) as {
+          paused_at?: string | null;
+          reconnect_expires_at?: string | null;
+          pause_reason?: string | null;
+          systemMessage?: TicketMessage;
+        } | null;
+        if (json?.paused_at !== undefined) pausedAt = json.paused_at;
+        if (json?.reconnect_expires_at !== undefined) reconnectExpiresAt = json.reconnect_expires_at;
+        if (json?.pause_reason !== undefined) pauseReason = json.pause_reason;
+        if (json?.systemMessage) serverMsg = json.systemMessage;
+      } else if (isSupabaseConfigured()) {
+        const err = (await res.json().catch(() => null)) as { error?: string } | null;
+        return { ok: false, error: err?.error ?? 'No se pudo actualizar la pausa de sesión.' };
+      }
+    } catch {
+      if (isSupabaseConfigured()) {
+        return { ok: false, error: 'Error de red actualizando la pausa de sesión.' };
+      }
+    }
+
+    const updatedTickets = sortTicketsDeterministically(
+      tickets.map((t) =>
+        t.id === ticketId
+          ? action === 'pause'
+            ? {
+                ...t,
+                status: 'paused_connection_lost' as const,
+                paused_at: pausedAt,
+                reconnect_expires_at: reconnectExpiresAt,
+                pause_reason: pauseReason,
+                auto_capture_at: null,
+              }
+            : {
+                ...t,
+                status: 'in_progress' as const,
+                paused_at: null,
+                reconnect_expires_at: null,
+                pause_reason: null,
+              }
+          : t
+      )
+    );
+    supportAdapter.saveTickets(updatedTickets);
+    setTickets(updatedTickets);
+
+    const nowIso = new Date().toISOString();
+    const sysMsg: TicketMessage = serverMsg ?? {
+      id: generateUuid(),
+      ticket_id: ticketId,
+      sender_role: 'system',
+      message:
+        action === 'pause'
+          ? `Sesión pausada por interrupción de red/energía. Reloj SLA y pre-autorización congelados por 24 h sin doble cobro. Reconecta desde /sesion/${target.ticket_code}.`
+          : `Sesión reanudada correctamente sobre el mismo ticket ${target.ticket_code} (sin cargos adicionales).`,
+      created_at: nowIso,
+    };
+    const nextMessages = messages.some((m) => m.id === sysMsg.id)
+      ? messages
+      : [...messages, sysMsg];
+    supportAdapter.saveMessages(nextMessages);
+    setMessages(nextMessages);
+
+    setAuditLogs(
+      supportAdapter.appendAuditLog({
+        organization_id: target.organization_id,
+        actor_type: 'technician',
+        actor_label: currentUser?.full_name ?? 'Operador',
+        action:
+          action === 'pause'
+            ? `Pausó ${target.ticket_code} por interrupción de red/energía (ventana de reconexión 24 h)`
+            : `Reanudó ${target.ticket_code} tras interrupción de red/energía`,
+        target_ref: target.ticket_code,
+      })
+    );
+    setPersistenceError(null);
+
+    return {
+      ok: true,
+      summary:
+        action === 'pause'
+          ? 'Sesión pausada por 24 h (SLA y pre-autorización congelados sin doble cobro).'
+          : 'Sesión reanudada correctamente sobre el mismo ticket.',
+    };
   };
 
   const handleSendMessage = async (
@@ -1780,7 +2460,7 @@ export default function App() {
           />
         </Suspense>
       )}
-      {activeView !== 'tech_portal' && (
+      {activeView !== 'tech_portal' && activeView !== 'admin_panel' && (
         <CookieConsentBanner
           isOpen={cookieBannerOpen}
           onClose={() => setCookieBannerOpen(false)}
@@ -1826,6 +2506,355 @@ export default function App() {
     </>
   );
 
+  const syncAdminGovernanceTelemetry = useCallback(async () => {
+    setAiInteractions(loadAiInteractions());
+    setPolicyInfractions(loadPolicyInfractions());
+    try {
+      const supabase = getSupabaseClient();
+      const session = supabase
+        ? (await supabase.auth.getSession()).data.session
+        : null;
+      const accessToken = session?.access_token ?? null;
+      const [interactions, infractions] = await Promise.all([
+        fetchAiInteractionsForAdmin(accessToken),
+        fetchPolicyInfractionsForAdmin(accessToken),
+      ]);
+      setAiInteractions(interactions);
+      setPolicyInfractions(infractions);
+    } catch {
+      // Local telemetry already loaded
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeView === 'admin_panel') {
+      void syncAdminGovernanceTelemetry();
+    }
+  }, [activeView, syncAdminGovernanceTelemetry]);
+
+  const handleOpenAdminPanel = () => {
+    navigateToRoute('/admin', 'admin_panel', null);
+    void supportAdapter.syncAdminCatalogFromSupabase().then((synced) => {
+      setServicePlans(synced.plans);
+      setCommissionRules(synced.commissionRules);
+      setBehavioralEvents(synced.behavioralEvents);
+    });
+    void syncAdminGovernanceTelemetry();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleAdminAuditLog = (action: string, targetRef: string) => {
+    setAuditLogs(
+      supportAdapter.appendAuditLog({
+        organization_id: activeOrgId,
+        actor_type: 'system',
+        actor_label: currentUser?.full_name || 'Administrador',
+        action,
+        target_ref: targetRef,
+      })
+    );
+  };
+
+  const handleSaveServicePlan = (plan: ServicePlanRecord, isNew: boolean) => {
+    setServicePlans((prev) => {
+      const next = isNew
+        ? [plan, ...prev]
+        : prev.map((item) => (item.id === plan.id ? plan : item));
+      supportAdapter.saveServicePlans(next);
+      return next;
+    });
+    void supportAdapter.upsertServicePlanRemote(plan);
+    handleAdminAuditLog(
+      `${isNew ? 'Creó' : 'Actualizó'} el plan "${plan.name}" ($${plan.promo_price_usd} USD).`,
+      plan.slug
+    );
+  };
+
+  const handleDeleteServicePlan = (planId: string) => {
+    const target = servicePlans.find((p) => p.id === planId);
+    setServicePlans((prev) => {
+      const next = prev.filter((item) => item.id !== planId);
+      supportAdapter.saveServicePlans(next);
+      return next;
+    });
+    void supportAdapter.deleteServicePlanRemote(planId);
+    if (target) {
+      handleAdminAuditLog(`Eliminó el plan "${target.name}" del catálogo.`, target.slug);
+    }
+  };
+
+  const handleToggleServicePlanActive = (planId: string) => {
+    let toggled: ServicePlanRecord | null = null;
+    setServicePlans((prev) => {
+      const next = prev.map((item) => {
+        if (item.id !== planId) return item;
+        toggled = { ...item, is_active: !item.is_active, updated_at: new Date().toISOString() };
+        return toggled;
+      });
+      supportAdapter.saveServicePlans(next);
+      return next;
+    });
+    if (toggled) {
+      void supportAdapter.upsertServicePlanRemote(toggled);
+      handleAdminAuditLog(
+        `Cambió estado del plan "${(toggled as ServicePlanRecord).name}" a ${(toggled as ServicePlanRecord).is_active ? 'activo' : 'inactivo'}.`,
+        (toggled as ServicePlanRecord).slug
+      );
+    }
+  };
+
+  const handleSaveCommissionRule = (rule: CommissionRuleRecord, isNew: boolean) => {
+    setCommissionRules((prev) => {
+      const next = isNew
+        ? [...prev, rule]
+        : prev.map((item) => (item.id === rule.id ? rule : item));
+      supportAdapter.saveCommissionRules(next);
+      return next;
+    });
+    void supportAdapter.upsertCommissionRuleRemote(rule);
+    handleAdminAuditLog(
+      `${isNew ? 'Creó' : 'Actualizó'} regla de comisión "${rule.tier_label}" (${rule.commission_percent}% sobre neto).`,
+      rule.member_type
+    );
+  };
+
+  const handleToggleCommissionRuleActive = (ruleId: string) => {
+    let toggled: CommissionRuleRecord | null = null;
+    setCommissionRules((prev) => {
+      const next = prev.map((item) => {
+        if (item.id !== ruleId) return item;
+        toggled = { ...item, is_active: !item.is_active, updated_at: new Date().toISOString() };
+        return toggled;
+      });
+      supportAdapter.saveCommissionRules(next);
+      return next;
+    });
+    if (toggled) {
+      void supportAdapter.upsertCommissionRuleRemote(toggled);
+    }
+  };
+
+  const handleRefreshBehavioralEvents = () => {
+    setBehavioralEvents(loadBehavioralEvents());
+    void supportAdapter.syncAdminCatalogFromSupabase().then((synced) => {
+      setBehavioralEvents(synced.behavioralEvents);
+    });
+    void syncAdminGovernanceTelemetry();
+  };
+
+  const handleApplySanction = async (
+    memberId: string,
+    action: SanctionActionType,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const target = members.find((m) => m.id === memberId);
+    if (!target) {
+      return { ok: false, error: 'No se encontró al especialista seleccionado.' };
+    }
+    if (target.role === 'owner') {
+      return {
+        ok: false,
+        error: 'Bloqueo de seguridad: no está permitido sancionar ni banear al Owner.',
+      };
+    }
+    if (
+      currentUser?.email &&
+      target.email.toLowerCase() === currentUser.email.toLowerCase()
+    ) {
+      return {
+        ok: false,
+        error: 'No puedes aplicar una sanción sobre tu propia cuenta.',
+      };
+    }
+
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 5) {
+      return {
+        ok: false,
+        error: 'Ingresa un motivo de sanción de al menos 5 caracteres.',
+      };
+    }
+
+    let accessToken: string | null = null;
+    try {
+      const supabase = getSupabaseClient();
+      const session = supabase
+        ? (await supabase.auth.getSession()).data.session
+        : null;
+      accessToken = session?.access_token ?? null;
+    } catch {
+      accessToken = null;
+    }
+
+    const serverRes = await applyTechnicianSanction({
+      memberId,
+      action,
+      reason: cleanReason,
+      accessToken,
+    });
+    if (!serverRes.ok) {
+      return serverRes;
+    }
+
+    const nowIso = new Date().toISOString();
+    const nextSanctionLevel =
+      action === 'warn'
+        ? 'warning'
+        : action === 'suspend_offers'
+        ? 'offers_suspended'
+        : 'banned';
+
+    const nextMembers: OrganizationMember[] = members.map((m) => {
+      if (m.id !== memberId) return m;
+      return {
+        ...m,
+        sanction_level: nextSanctionLevel,
+        sanction_reason: cleanReason,
+        sanctioned_at: nowIso,
+        accepting_requests: action === 'warn' ? m.accepting_requests : false,
+        status: action === 'ban' ? 'suspended' : m.status,
+      };
+    });
+    supportAdapter.saveMembers(nextMembers);
+    setMembers(nextMembers);
+
+    const actionLabel =
+      action === 'warn'
+        ? 'Advertencia formal'
+        : action === 'suspend_offers'
+        ? 'Suspensión de ofertas de tickets'
+        : 'Baneo permanente de cuenta';
+    handleAdminAuditLog(
+      `Aplicó sanción (${actionLabel}) a ${target.full_name}: ${cleanReason}`,
+      target.email
+    );
+    return { ok: true };
+  };
+
+  const handlePlatformResetComplete = (payload: {
+    auditEntry?: AuditLogEntry;
+    clearedTables?: string[];
+  }) => {
+    const hqOrgId = '00000000-0000-4000-8000-000000000001';
+    setTickets([]);
+    setMessages([]);
+    setDevices([]);
+    setSessions([]);
+    setPayouts([]);
+    setBehavioralEvents([]);
+    setAiInteractions([]);
+    setPolicyInfractions([]);
+
+    setOrganizations((prev) => {
+      const hq = prev.find((org) => org.id === hqOrgId);
+      const nextOrgs = hq
+        ? [{ ...hq, ai_credits_used: 0 }]
+        : supportAdapter
+            .loadOrganizations()
+            .filter((org) => org.id === hqOrgId)
+            .map((org) => ({ ...org, ai_credits_used: 0 }));
+      supportAdapter.saveOrganizations(nextOrgs);
+      return nextOrgs;
+    });
+    setActiveOrgId(hqOrgId);
+
+    setMembers((prev) => {
+      const preservedOwners = prev
+        .filter((member) => member.role === 'owner')
+        .map((owner) => ({
+          ...owner,
+          resolved_count: 0,
+          rating: 5.0,
+          sanction_level: 'none' as const,
+          sanction_reason: null,
+          sanctioned_at: null,
+        }));
+      supportAdapter.saveMembers(preservedOwners);
+      return preservedOwners;
+    });
+
+    setAiAgents((prev) => {
+      const nextAgents = prev
+        .filter((agent) => agent.organization_id === hqOrgId)
+        .map((agent) => ({ ...agent, credits_used: 0 }));
+      supportAdapter.saveAiAgents(nextAgents);
+      return nextAgents;
+    });
+
+    const nextAudit = payload.auditEntry ? [payload.auditEntry] : [];
+    setAuditLogs(nextAudit);
+
+    if (isSupabaseConfigured()) {
+      void supportAdapter.syncFromSupabaseIfConfigured().then((res) => {
+        if (!res.ok) return;
+        if (Array.isArray(res.data.tickets)) setTickets(res.data.tickets);
+        if (Array.isArray(res.data.messages)) setMessages(res.data.messages);
+        if (Array.isArray(res.data.devices)) setDevices(res.data.devices);
+        if (Array.isArray(res.data.sessions)) setSessions(res.data.sessions);
+        if (Array.isArray(res.data.organizations) && res.data.organizations.length > 0) {
+          setOrganizations(res.data.organizations);
+        }
+        if (Array.isArray(res.data.members) && res.data.members.length > 0) {
+          setMembers(res.data.members);
+        }
+        if (Array.isArray(res.data.auditLogs)) {
+          setAuditLogs(res.data.auditLogs);
+        }
+      });
+    }
+  };
+
+  if (activeView === 'admin_panel') {
+    return (
+      <>
+        <Suspense fallback={lazyFallback}>
+          <AdminPanelView
+            currentUser={currentUser}
+            members={members}
+            tickets={tickets}
+            sessions={sessions}
+            messages={messages}
+            auditLogs={auditLogs}
+            aiAgents={aiAgents}
+            payouts={payouts}
+            servicePlans={servicePlans}
+            commissionRules={commissionRules}
+            behavioralEvents={behavioralEvents}
+            aiInteractions={aiInteractions}
+            policyInfractions={policyInfractions}
+            onSavePlan={handleSaveServicePlan}
+            onDeletePlan={handleDeleteServicePlan}
+            onTogglePlanActive={handleToggleServicePlanActive}
+            onSaveCommissionRule={handleSaveCommissionRule}
+            onToggleCommissionRuleActive={handleToggleCommissionRuleActive}
+            onSettleTechnicianBatch={(techId, techName, batchRef) => {
+              handleSettleTechnicianPayouts(techId, batchRef);
+              handleAdminAuditLog(
+                `Liquidó lote semanal (paid_out) a ${techName} con referencia ${batchRef}.`,
+                batchRef
+              );
+            }}
+            onApplySanction={handleApplySanction}
+            onMembersChange={(nextMembers) => {
+              setMembers(nextMembers);
+              supportAdapter.saveMembers(nextMembers);
+            }}
+            onAuditLog={handleAdminAuditLog}
+            onPlatformResetComplete={handlePlatformResetComplete}
+            onRefreshBehavioralEvents={handleRefreshBehavioralEvents}
+            onNavigateDashboard={() => {
+              navigateToRoute('/dashboard', 'tech_portal', null);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onNavigateHome={handleReturnHome}
+            onOpenAuthModal={() => setAuthModalOpen(true)}
+          />
+        </Suspense>
+        {sharedOverlays}
+      </>
+    );
+  }
+
   if (activeView === 'tech_portal') {
     return (
       <>
@@ -1864,6 +2893,10 @@ export default function App() {
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             onClaimTicketAtomically={handleClaimTicketAtomically}
+            onReassignTicket={handleReassignTicket}
+            onProposePriceAdjustment={handleProposePriceAdjustment}
+            onCloseHardwareFault={handleCloseHardwareFault}
+            onTogglePauseConnection={handleTogglePauseConnection}
             onUpdateMemberAvailability={handleUpdateMemberAvailability}
             onChangeDispatchMode={handleChangeDispatchMode}
             onInviteMember={handleInviteMember}
@@ -1875,6 +2908,7 @@ export default function App() {
             onSaveOrgSettings={handleSaveOrgSettings}
             onCreateQuickTicket={handleCreateQuickTicket}
             onOpenPublicPortal={handleReturnHome}
+            onOpenAdminPanel={handleOpenAdminPanel}
             onOpenLegalDoc={setLegalDocTab}
             onExportOrgData={handleExportUserOrOrgData}
             onDeletePersonalData={handleDeletePersonalData}
@@ -1895,6 +2929,7 @@ export default function App() {
           navigateToRoute('/dashboard', 'tech_portal', null);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
+        onOpenAdminPanel={handleOpenAdminPanel}
         onOpenAuthModal={() => setAuthModalOpen(true)}
         onOpenTicketLookup={() => setTicketLookupOpen(true)}
         onOpenTechnicianApply={handleOpenTechnicianApply}
@@ -1903,73 +2938,36 @@ export default function App() {
 
       <main className="flex-1">
         {activeView === 'landing' && (
-          <>
+          <div ref={landingContainerRef} className="relative">
+            <ScrollProgressRail containerRef={landingContainerRef} />
             <StickySectionNav />
-            <div
-              ref={heroSectionRef}
-              data-section-id="hero"
-              className={`transition-all duration-1000 ease-out will-change-[opacity,transform] ${
-                visibleSections.hero ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-6'
-              }`}
-            >
-              <HeroSection
-                onStartDiagnostic={handleStartDiagnostic}
-                onHowItWorks={() => handleNavigateSection('como-funciona')}
-                onQuickStartSymptom={handleQuickStartSymptom}
-              />
-            </div>
-            <div
-              ref={wizardSectionRef}
-              data-section-id="wizard"
-              className={`transition-all duration-1000 ease-out will-change-[opacity,transform] ${
-                visibleSections.wizard ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-8'
-              }`}
-            >
-              <ScrollReveal direction="up">
-                <DiagnosticWizard
-                  draft={wizardDraft}
-                  errors={wizardErrors}
-                  persistenceError={persistenceError}
-                  aiAgents={aiAgents.filter(
-                    (a) => a.organization_id === PUBLIC_PORTAL_ORG_ID
-                  )}
-                  externalTrigger={externalTriageTrigger}
-                  onChangeDraft={handleChangeWizardDraft}
-                  onSetErrors={setWizardErrors}
-                  onSubmitTicket={handleSubmitTicket}
-                  onOpenLegalDoc={setLegalDocTab}
-                  onOpenTicketLookup={() => setTicketLookupOpen(true)}
-                />
-              </ScrollReveal>
-            </div>
-            <div
-              ref={landingSectionRef}
-              data-section-id="landing"
-              className={`transition-all duration-1000 ease-out will-change-[opacity,transform] ${
-                visibleSections.landing ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-8'
-              }`}
-            >
-              <ScrollReveal direction="up">
-                <LandingSections
-                  onSelectCategoryForWizard={handleSelectCategoryFromLanding}
-                  onSubmitEnterpriseLead={handleSubmitEnterpriseLead}
-                  onStartDiagnostic={handleStartDiagnostic}
-                  onOpenTechnicianApply={handleOpenTechnicianApply}
-                />
-              </ScrollReveal>
-            </div>
-            <div
-              ref={faqSectionRef}
-              data-section-id="faq"
-              className={`transition-all duration-1000 ease-out will-change-[opacity,transform] ${
-                visibleSections.faq ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-8'
-              }`}
-            >
-              <ScrollReveal direction="up">
-                <FaqSection />
-              </ScrollReveal>
-            </div>
-          </>
+            <HeroSection
+              onStartDiagnostic={handleStartDiagnostic}
+              onHowItWorks={() => handleNavigateSection('como-funciona')}
+              onQuickStartSymptom={handleQuickStartSymptom}
+            />
+            <DiagnosticWizard
+              draft={wizardDraft}
+              errors={wizardErrors}
+              persistenceError={persistenceError}
+              aiAgents={aiAgents.filter(
+                (a) => a.organization_id === PUBLIC_PORTAL_ORG_ID
+              )}
+              externalTrigger={externalTriageTrigger}
+              onChangeDraft={handleChangeWizardDraft}
+              onSetErrors={setWizardErrors}
+              onSubmitTicket={handleSubmitTicket}
+              onOpenLegalDoc={setLegalDocTab}
+              onOpenTicketLookup={() => setTicketLookupOpen(true)}
+            />
+            <LandingSections
+              onSelectCategoryForWizard={handleSelectCategoryFromLanding}
+              onSubmitEnterpriseLead={handleSubmitEnterpriseLead}
+              onStartDiagnostic={handleStartDiagnostic}
+              onOpenTechnicianApply={handleOpenTechnicianApply}
+            />
+            <FaqSection />
+          </div>
         )}
 
         {activeView === 'technician_apply' &&
@@ -2048,6 +3046,7 @@ export default function App() {
                 onConfirmPayment={handleConfirmPayment}
                 onConfirmClientResolution={handleClientConfirmResolution}
                 onReportProblemPersists={handleClientReportUnresolved}
+                onRespondPriceAdjustment={handleClientRespondPriceAdjustment}
                 onSendClientMessage={(ticketId, text) =>
                   handleSendMessage(ticketId, 'client', text)
                 }
@@ -2055,6 +3054,17 @@ export default function App() {
                 onOpenLegalDoc={setLegalDocTab}
                 onExportClientData={handleExportClientData}
                 onAnonymizeClientData={handleAnonymizeClientData}
+                recoveryResumedNotice={recoveryResumedNotice}
+                onDismissRecoveryNotice={() => setRecoveryResumedNotice(null)}
+                onTicketHeartbeatUpdate={(ticketId, patch) => {
+                  setTickets((prev) => {
+                    const updated = sortTicketsDeterministically(
+                      prev.map((t) => (t.id === ticketId ? { ...t, ...patch } : t))
+                    );
+                    supportAdapter.saveTickets(updated);
+                    return updated;
+                  });
+                }}
               />
             </Suspense>
           ) : (

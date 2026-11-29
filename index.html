@@ -41,55 +41,198 @@
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "ProfessionalService",
-        "name": "Remote Support 365",
-        "url": "https://remotesupport365.com/",
-        "logo": "https://remotesupport365.com/assets/aistudio/image_d9221c48.png",
-        "image": "https://remotesupport365.com/assets/aistudio/image_d9221c48.png",
-        "priceRange": "$15 - $79",
-        "serviceType": "IT Technical Support and Remote Assistance",
-        "areaServed": "Worldwide",
-        "applicationCategory": "BusinessApplication",
-        "operatingSystem": "Windows, macOS, Linux, Android, iOS",
-        "description": "Plataforma de soporte técnico IT remoto bajo demanda para Windows, macOS, Linux y Mobile con diagnóstico guiado por IA y especialistas verificados.",
-        "hasOfferCatalog": {
-          "@type": "OfferCatalog",
-          "name": "Servicios de Soporte IT y Reparación Remota",
-          "itemListElement": [
-            {
-              "@type": "Offer",
-              "itemOffered": {
-                "@type": "Service",
-                "name": "Diagnóstico y Reparación Express"
-              },
-              "price": "15",
-              "priceCurrency": "USD"
+        "@graph": [
+          {
+            "@type": "ProfessionalService",
+            "@id": "https://remotesupport365.com/#organization",
+            "name": "Remote Support 365",
+            "url": "https://remotesupport365.com/",
+            "logo": "https://remotesupport365.com/assets/aistudio/image_d9221c48.png",
+            "image": "https://remotesupport365.com/assets/aistudio/image_d9221c48.png",
+            "priceRange": "$15 - $79 USD",
+            "serviceType": "Soporte Técnico IT Remoto Bajo Demanda",
+            "areaServed": "Worldwide",
+            "availableLanguage": ["es", "en"],
+            "description": "Soporte técnico IT remoto bajo demanda para Windows, macOS, Linux y Mobile. Diagnóstico guiado con IA, precios fijos desde $15 USD, pre-autorización sin riesgo y especialistas verificados.",
+            "hasOfferCatalog": {
+              "@type": "OfferCatalog",
+              "name": "Catálogo de Soluciones de Soporte IT Remoto",
+              "itemListElement": [
+                {
+                  "@type": "Offer",
+                  "price": "15",
+                  "priceCurrency": "USD",
+                  "itemOffered": {
+                    "@type": "Service",
+                    "name": "Windows lento o bajo rendimiento",
+                    "description": "Optimización de arranque, servicios y rendimiento en Windows, macOS y Linux."
+                  }
+                },
+                {
+                  "@type": "Offer",
+                  "price": "15",
+                  "priceCurrency": "USD",
+                  "itemOffered": {
+                    "@type": "Service",
+                    "name": "Aplicaciones que no arrancan",
+                    "description": "Reparación de cierres inesperados, librerías y conflictos de software."
+                  }
+                },
+                {
+                  "@type": "Offer",
+                  "price": "39",
+                  "priceCurrency": "USD",
+                  "itemOffered": {
+                    "@type": "Service",
+                    "name": "Pantallazos azules (BSOD)",
+                    "description": "Diagnóstico avanzado de fallos críticos del sistema, drivers y kernel."
+                  }
+                },
+                {
+                  "@type": "Offer",
+                  "price": "29",
+                  "priceCurrency": "USD",
+                  "itemOffered": {
+                    "@type": "Service",
+                    "name": "Problemas de Wi-Fi o red",
+                    "description": "Resolución de cortes de red, DNS, adaptadores y conectividad inalámbrica."
+                  }
+                },
+                {
+                  "@type": "Offer",
+                  "price": "15",
+                  "priceCurrency": "USD",
+                  "itemOffered": {
+                    "@type": "Service",
+                    "name": "Errores de Microsoft 365 y Outlook",
+                    "description": "Reparación de perfiles Outlook, sincronización Exchange/IMAP y licencias Office."
+                  }
+                },
+                {
+                  "@type": "Offer",
+                  "price": "15",
+                  "priceCurrency": "USD",
+                  "itemOffered": {
+                    "@type": "Service",
+                    "name": "Configuración de impresoras",
+                    "description": "Instalación de controladores oficiales, cola de impresión y escáner en red."
+                  }
+                },
+                {
+                  "@type": "Offer",
+                  "price": "29",
+                  "priceCurrency": "USD",
+                  "itemOffered": {
+                    "@type": "Service",
+                    "name": "Eliminación de malware y virus",
+                    "description": "Limpieza profunda de adware, extensiones maliciosas y refuerzo de seguridad."
+                  }
+                },
+                {
+                  "@type": "Offer",
+                  "price": "39",
+                  "priceCurrency": "USD",
+                  "itemOffered": {
+                    "@type": "Service",
+                    "name": "Recuperación de archivos",
+                    "description": "Asistencia remota para recuperación lógica de documentos y copias de seguridad."
+                  }
+                },
+                {
+                  "@type": "Offer",
+                  "price": "29",
+                  "priceCurrency": "USD",
+                  "itemOffered": {
+                    "@type": "Service",
+                    "name": "Actualizaciones de Windows",
+                    "description": "Corrección de bucles y errores bloqueados de Windows Update y parches críticos."
+                  }
+                },
+                {
+                  "@type": "Offer",
+                  "price": "39",
+                  "priceCurrency": "USD",
+                  "itemOffered": {
+                    "@type": "Service",
+                    "name": "VPN y acceso remoto",
+                    "description": "Configuración segura de VPN corporativa, teletrabajo y accesos cifrados."
+                  }
+                },
+                {
+                  "@type": "Offer",
+                  "price": "39",
+                  "priceCurrency": "USD",
+                  "itemOffered": {
+                    "@type": "Service",
+                    "name": "Plan Mensual Pyme Esencial",
+                    "description": "Soporte IT remoto recurrente para pequeñas empresas con cancelación en 1 clic."
+                  }
+                },
+                {
+                  "@type": "Offer",
+                  "price": "79",
+                  "priceCurrency": "USD",
+                  "itemOffered": {
+                    "@type": "Service",
+                    "name": "Plan Mensual Pyme Pro",
+                    "description": "Cobertura prioritaria multidispositivo con agente desatendido RustDesk."
+                  }
+                }
+              ]
             },
-            {
-              "@type": "Offer",
-              "itemOffered": {
-                "@type": "Service",
-                "name": "Optimización Completa de Estación"
-              },
-              "price": "29",
-              "priceCurrency": "USD"
-            },
-            {
-              "@type": "Offer",
-              "itemOffered": {
-                "@type": "Service",
-                "name": "Soporte Avanzado / Redes y Periféricos"
-              },
-              "price": "39",
-              "priceCurrency": "USD"
+            "provider": {
+              "@type": "Organization",
+              "name": "Remote Support 365",
+              "url": "https://remotesupport365.com/"
             }
-          ]
-        },
-        "provider": {
-          "@type": "Organization",
-          "name": "Remote Support 365",
-          "url": "https://remotesupport365.com/"
-        }
+          },
+          {
+            "@type": "FAQPage",
+            "@id": "https://remotesupport365.com/#faq",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "¿Cómo funciona la pre-autorización “si no se resuelve, no pagas”?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Antes de iniciar la sesión remota solo realizamos una pre-autorización temporal en tu método de pago (Stripe, PayPal o Google Pay). El cobro definitivo únicamente se captura cuando confirmas que la incidencia técnica fue resuelta. Si no logramos solucionarlo, liberamos la pre-autorización al instante con $0 de cargo."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "¿Debo compartir contraseñas o datos bancarios por el chat?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Nunca. Por estricta política de privacidad y cumplimiento normativo (GDPR / LOPDP), ningún especialista ni el asistente de triaje te pedirá contraseñas maestras, códigos bancarios ni fotos de tu tarjeta por chat. Tú ves cada acción en pantalla en tiempo real y conservas control absoluto."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "¿Cuánto tarda la conexión y necesito configurar RustDesk manualmente?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "La conexión suele quedar lista en menos de 3 minutos y no requiere configuración manual ni cuentas externas. Desde tu Sala de Conexión descargas el cliente oficial portable de RustDesk (Windows, macOS o Linux), compartes el ID temporal de 9 dígitos y apruebas el acceso cifrado TLS 1.3."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "¿Puedo cortar el acceso o cancelar en 1 clic?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Sí. Durante cualquier sesión remota puedes revocar el acceso en 1 clic cerrando el cliente temporal o pulsando Finalizar acceso. En los planes mensuales Pyme ($39 / $79 USD/mes) también puedes cancelar sin permanencia ni penalizaciones en 1 clic."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "¿Las tarifas son fijas y qué sistemas operativos cubren?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Sí, precios cerrados y visibles antes de contratar: Express $15 USD, Optimización $29 USD, Avanzado $39 USD y planes Pyme desde $39 USD/mes, sin cargos ocultos. Cubrimos Windows 10/11, macOS, Linux y Mobile."
+                }
+              }
+            ]
+          }
+        ]
       }
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -100,6 +243,15 @@
     />
     <script>
       (function () {
+        try {
+          var savedTheme = window.localStorage.getItem('rs365_theme_pref_v1');
+          if (savedTheme === 'dark') {
+            document.documentElement.classList.add('dark');
+            document.documentElement.dataset.theme = 'dark';
+            document.documentElement.style.colorScheme = 'dark';
+          }
+        } catch (e) {}
+
         var capturedError = null;
         var timerId = null;
 

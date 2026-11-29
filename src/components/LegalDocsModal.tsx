@@ -346,8 +346,8 @@ export function LegalDocsModal({
                   </span>
                 </div>
                 <p className="text-xs text-emerald-950/90 leading-relaxed">
-                  De aceptación obligatoria y firma nominal para todos los técnicos postulantes y
-                  especialistas independientes activos de la red Remote Support 365 (disponibilidad
+                  De aceptación obligatoria y firma nominal para todos los especialistas en proceso
+                  de incorporación técnica e independientes activos de la red Remote Support 365 (disponibilidad
                   parcial o amplia bajo demanda), sujetos a verificación de identidad (KYC) y
                   período de prueba supervisado.
                 </p>

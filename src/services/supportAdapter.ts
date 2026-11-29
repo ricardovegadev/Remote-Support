@@ -7,15 +7,19 @@ import type {
   AdapterResult,
   AiAgentConfig,
   AuditLogEntry,
+  BehavioralEventRecord,
   ClientDevice,
+  CommissionRuleRecord,
   DispatchMode,
   EnterpriseLead,
+  KycFileReference,
   MemberTierType,
   MessageSenderRole,
   Organization,
   OrganizationMember,
   PaymentGateway,
   RemoteSessionRecord,
+  ServicePlanRecord,
   SupportTicket,
   TechnicianApplication,
   TechnicianAvailability,
@@ -26,6 +30,20 @@ import type {
   UserAccountProfile,
   UserRole,
 } from '../types/support';
+import {
+  DEFAULT_COMMISSION_RULES,
+  DEFAULT_SERVICE_PLANS,
+} from '../utils/adminLogic';
+import {
+  loadBehavioralEvents,
+  registerBehavioralEventRemoteSink,
+} from '../utils/analyticsTracker';
+import {
+  buildKycFileReference,
+  KYC_STORAGE_BUCKET,
+  validateKycFile,
+  type KycDocumentKind,
+} from '../utils/kycValidation';
 import {
   calculateNetTechnicianPayout,
   canClaimTicket,
@@ -50,6 +68,8 @@ const ROOM_TOKENS_STORAGE_KEY = 'rs365_room_tokens_v1';
 const LOCAL_FALLBACK_TICKET_IDS_KEY = 'rs365_local_fallback_ticket_ids_v1';
 const ENTERPRISE_STORAGE_KEY = 'rs365_enterprise_leads_v1';
 const USER_PROFILE_STORAGE_KEY = 'rs365_user_profile_v1';
+const SERVICE_PLANS_STORAGE_KEY = 'rs365_service_plans_v1';
+const COMMISSION_RULES_STORAGE_KEY = 'rs365_commission_rules_v1';
 export const TECHNICIAN_APPLICATIONS_STORAGE_KEY = 'rs365_technician_applications_v1';
 const BROADCAST_CHANNEL_NAME = 'rs365_realtime_sync_v5';
 const isProdEnv = typeof import.meta !== 'undefined' && Boolean(import.meta.env?.PROD);
@@ -799,8 +819,12 @@ function isNonEmptyStr(val: unknown): val is string {
   return typeof val === 'string' && val.trim().length > 0;
 }
 
+function shouldSkipDemoSeeds(): boolean {
+  return isProdEnv || isSupabaseConfigured();
+}
+
 function excludeSeedRecords<T extends { id: string }>(records: T[], seeds: T[]): T[] {
-  if (!isSupabaseConfigured() && !isProdEnv) return records;
+  if (!shouldSkipDemoSeeds()) return records;
   const seedIds = new Set(seeds.map((record) => record.id));
   return records.filter((record) => !seedIds.has(record.id));
 }
@@ -1038,7 +1062,10 @@ export const supportAdapter = {
   },
 
   loadTickets(): SupportTicket[] {
-    const sanitizedSeedTickets = isProdEnv ? [] : stripTokensWithoutPersisting(SEED_TICKETS);
+    const disableDemoSeeds = shouldSkipDemoSeeds();
+    const sanitizedSeedTickets = disableDemoSeeds
+      ? []
+      : stripTokensWithoutPersisting(SEED_TICKETS);
     const valid = loadSanitizedCollection<SupportTicket>(
       TICKETS_STORAGE_KEY,
       sanitizedSeedTickets,
@@ -1056,19 +1083,20 @@ export const supportAdapter = {
         );
       },
       undefined,
-      isProdEnv
+      disableDemoSeeds
     );
     const hadPlaintextTokenInStorage = valid.some(
       (ticket) => Boolean(ticket.client_session_token)
     );
     const rehydrated = rehydrateTicketSessionTokens(valid);
-    if (hadPlaintextTokenInStorage) {
+    const cleaned = excludeSeedRecords(rehydrated, SEED_TICKETS);
+    if (hadPlaintextTokenInStorage || cleaned.length !== rehydrated.length) {
       writeLocalSilentIfChanged(
         TICKETS_STORAGE_KEY,
-        stripSessionTokensForLocalStorage(rehydrated)
+        stripSessionTokensForLocalStorage(cleaned)
       );
     }
-    return sortTicketsDeterministically(excludeSeedRecords(rehydrated, SEED_TICKETS));
+    return sortTicketsDeterministically(cleaned);
   },
 
   saveTickets(tickets: SupportTicket[]): SupportTicket[] {
@@ -1077,10 +1105,16 @@ export const supportAdapter = {
     return sorted;
   },
 
+  saveMessages(messages: TicketMessage[]): TicketMessage[] {
+    writeLocal(MESSAGES_STORAGE_KEY, messages);
+    return messages;
+  },
+
   loadMessages(): TicketMessage[] {
-    return excludeSeedRecords(loadSanitizedCollection<TicketMessage>(
+    const disableDemoSeeds = shouldSkipDemoSeeds();
+    const valid = loadSanitizedCollection<TicketMessage>(
       MESSAGES_STORAGE_KEY,
-      isProdEnv ? [] : SEED_MESSAGES,
+      disableDemoSeeds ? [] : SEED_MESSAGES,
       (item): item is TicketMessage => {
         if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
         const m = item as Partial<TicketMessage>;
@@ -1094,11 +1128,17 @@ export const supportAdapter = {
       },
       undefined,
       true
-    ), SEED_MESSAGES);
+    );
+    const cleaned = excludeSeedRecords(valid, SEED_MESSAGES);
+    if (cleaned.length !== valid.length) {
+      writeLocalSilentIfChanged(MESSAGES_STORAGE_KEY, cleaned);
+    }
+    return cleaned;
   },
 
   loadOrganizations(): Organization[] {
-    const orgSeeds = isProdEnv
+    const disableDemoSeeds = shouldSkipDemoSeeds();
+    const orgSeeds = disableDemoSeeds
       ? SEED_ORGANIZATIONS.filter((o) => o.id === '00000000-0000-4000-8000-000000000001')
       : SEED_ORGANIZATIONS;
     return excludeSeedRecords(loadSanitizedCollection<Organization>(
@@ -1125,6 +1165,7 @@ export const supportAdapter = {
   },
 
   loadMembers(): OrganizationMember[] {
+    const disableDemoSeeds = shouldSkipDemoSeeds();
     const normalizeSpecialties = (raw: unknown): TechnicianSpecialty[] => {
       if (!Array.isArray(raw)) return ['Windows & BSOD'];
       const mapLegacy: Record<string, TechnicianSpecialty> = {
@@ -1153,9 +1194,9 @@ export const supportAdapter = {
       return mapped.length > 0 ? mapped : ['Windows & BSOD'];
     };
 
-    return excludeSeedRecords(loadSanitizedCollection<OrganizationMember>(
+    const valid = loadSanitizedCollection<OrganizationMember>(
       MEMBERS_STORAGE_KEY,
-      isProdEnv ? [] : SEED_MEMBERS,
+      disableDemoSeeds ? [] : SEED_MEMBERS,
       (item): item is OrganizationMember => {
         if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
         const m = item as Partial<OrganizationMember>;
@@ -1170,14 +1211,20 @@ export const supportAdapter = {
         ...item,
         specialties: normalizeSpecialties(item.specialties),
       }),
-      isProdEnv
-    ), SEED_MEMBERS);
+      disableDemoSeeds
+    );
+    const cleaned = excludeSeedRecords(valid, SEED_MEMBERS);
+    if (cleaned.length !== valid.length) {
+      writeLocalSilentIfChanged(MEMBERS_STORAGE_KEY, cleaned);
+    }
+    return cleaned;
   },
 
   loadDevices(): ClientDevice[] {
-    return excludeSeedRecords(loadSanitizedCollection<ClientDevice>(
+    const disableDemoSeeds = shouldSkipDemoSeeds();
+    const valid = loadSanitizedCollection<ClientDevice>(
       DEVICES_STORAGE_KEY,
-      isProdEnv ? [] : SEED_DEVICES,
+      disableDemoSeeds ? [] : SEED_DEVICES,
       (item): item is ClientDevice => {
         if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
         const d = item as Partial<ClientDevice>;
@@ -1190,13 +1237,19 @@ export const supportAdapter = {
       },
       undefined,
       true
-    ), SEED_DEVICES);
+    );
+    const cleaned = excludeSeedRecords(valid, SEED_DEVICES);
+    if (cleaned.length !== valid.length) {
+      writeLocalSilentIfChanged(DEVICES_STORAGE_KEY, cleaned);
+    }
+    return cleaned;
   },
 
   loadSessions(): RemoteSessionRecord[] {
-    return excludeSeedRecords(loadSanitizedCollection<RemoteSessionRecord>(
+    const disableDemoSeeds = shouldSkipDemoSeeds();
+    const valid = loadSanitizedCollection<RemoteSessionRecord>(
       SESSIONS_STORAGE_KEY,
-      isProdEnv ? [] : SEED_SESSIONS,
+      disableDemoSeeds ? [] : SEED_SESSIONS,
       (item): item is RemoteSessionRecord => {
         if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
         const s = item as Partial<RemoteSessionRecord>;
@@ -1210,13 +1263,19 @@ export const supportAdapter = {
       },
       undefined,
       true
-    ), SEED_SESSIONS);
+    );
+    const cleaned = excludeSeedRecords(valid, SEED_SESSIONS);
+    if (cleaned.length !== valid.length) {
+      writeLocalSilentIfChanged(SESSIONS_STORAGE_KEY, cleaned);
+    }
+    return cleaned;
   },
 
   loadAiAgents(): AiAgentConfig[] {
+    const disableDemoSeeds = shouldSkipDemoSeeds();
     return excludeSeedRecords(loadSanitizedCollection<AiAgentConfig>(
       AI_AGENTS_STORAGE_KEY,
-      isProdEnv ? [] : SEED_AI_AGENTS,
+      disableDemoSeeds ? [] : SEED_AI_AGENTS,
       (item): item is AiAgentConfig => {
         if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
         const a = item as Partial<AiAgentConfig>;
@@ -1229,14 +1288,15 @@ export const supportAdapter = {
         );
       },
       undefined,
-      isProdEnv
+      disableDemoSeeds
     ), SEED_AI_AGENTS);
   },
 
   loadAuditLogs(): AuditLogEntry[] {
-    return excludeSeedRecords(loadSanitizedCollection<AuditLogEntry>(
+    const disableDemoSeeds = shouldSkipDemoSeeds();
+    const valid = loadSanitizedCollection<AuditLogEntry>(
       AUDIT_STORAGE_KEY,
-      isProdEnv ? [] : SEED_AUDIT_LOGS,
+      disableDemoSeeds ? [] : SEED_AUDIT_LOGS,
       (item): item is AuditLogEntry => {
         if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
         const log = item as Partial<AuditLogEntry>;
@@ -1250,7 +1310,12 @@ export const supportAdapter = {
       },
       undefined,
       true
-    ), SEED_AUDIT_LOGS);
+    );
+    const cleaned = excludeSeedRecords(valid, SEED_AUDIT_LOGS);
+    if (cleaned.length !== valid.length) {
+      writeLocalSilentIfChanged(AUDIT_STORAGE_KEY, cleaned);
+    }
+    return cleaned;
   },
 
   saveOrganizations(orgs: Organization[]): void {
@@ -1663,10 +1728,12 @@ export const supportAdapter = {
       }
 
       const baseTicketCols =
-        'id,ticket_code,organization_id,organization_name,category,os_type,service_tier,billing_mode,priority,problem_description,ai_diagnosis_summary,ai_diagnosis,client_name,client_email,client_birth_date,is_adult_verified,terms_accepted_at,terms_version,marketing_opt_in,subscription_status,anonymized_at,rustdesk_id,agent_type,agent_downloaded,consent_accepted,consent_accepted_at,client_nda_version,client_nda_accepted_at,payment_status,payment_reference,paid_at,status,assigned_to,assigned_technician_id,assigned_technician_name,assigned_technician_specialty,resolution_notes,claimed_at,resolved_at,created_at,stripe_subscription_id,csat_rating,csat_comment,client_confirmed_at,dispute_reason,disputed_at';
-      const selectedTicketCols = useHumanReviewCols
-        ? `${baseTicketCols},human_reviewed_at,human_reviewed_by`
-        : baseTicketCols;
+        'id,ticket_code,organization_id,organization_name,category,os_type,service_tier,billing_mode,priority,problem_description,ai_diagnosis_summary,ai_diagnosis,client_name,client_email,client_birth_date,is_adult_verified,terms_accepted_at,terms_version,marketing_opt_in,subscription_status,anonymized_at,rustdesk_id,agent_type,agent_downloaded,consent_accepted,consent_accepted_at,client_nda_version,client_nda_accepted_at,payment_status,payment_reference,paid_at,status,assigned_to,assigned_technician_id,assigned_technician_name,assigned_technician_specialty,resolution_notes,claimed_at,resolved_at,created_at,stripe_subscription_id,client_rating,client_feedback,client_confirmed_at,dispute_reason,disputed_at';
+      const extendedContingencyCols =
+        'price_adjustment_proposal,hardware_diagnosis_report,paused_at,reconnect_expires_at,pause_reason,disconnected_at,reconnection_deadline_at,recovery_email_sent_at,recovery_token,reconnection_attempts,diagnostic_snapshot';
+      const selectedTicketCols: string = useHumanReviewCols
+        ? `${baseTicketCols},human_reviewed_at,human_reviewed_by,${extendedContingencyCols}`
+        : `${baseTicketCols},${extendedContingencyCols}`;
 
       const [
         initialTicketsQuery,
@@ -1708,16 +1775,35 @@ export const supportAdapter = {
           : Promise.resolve({ data: null, error: null }),
       ]);
 
-      let ticketsQuery: { data: Record<string, any>[] | null; error: any } = initialTicketsQuery;
+      type TicketQueryResult = {
+        data: Record<string, unknown>[] | null;
+        error: { message?: string; code?: string } | null;
+      };
+      let ticketsQuery = initialTicketsQuery as unknown as TicketQueryResult;
+      const missingTicketCol = ticketsQuery.error
+        ? extractMissingSchemaColumn(ticketsQuery.error)
+        : null;
       if (
         ticketsQuery.error &&
-        extractMissingSchemaColumn(ticketsQuery.error)?.startsWith('human_reviewed_')
+        (missingTicketCol?.startsWith('human_reviewed_') ||
+          missingTicketCol === 'price_adjustment_proposal' ||
+          missingTicketCol === 'hardware_diagnosis_report' ||
+          missingTicketCol === 'paused_at' ||
+          missingTicketCol === 'reconnect_expires_at' ||
+          missingTicketCol === 'pause_reason' ||
+          missingTicketCol === 'disconnected_at' ||
+          missingTicketCol === 'reconnection_deadline_at' ||
+          missingTicketCol === 'recovery_email_sent_at' ||
+          missingTicketCol === 'recovery_token' ||
+          missingTicketCol === 'reconnection_attempts' ||
+          missingTicketCol === 'diagnostic_snapshot')
       ) {
-        ticketsQuery = await client
+        const retryTicketsQuery = await client
           .from('tickets')
           .select(baseTicketCols)
           .order('created_at', { ascending: false })
           .order('ticket_code', { ascending: false });
+        ticketsQuery = retryTicketsQuery as unknown as TicketQueryResult;
       }
 
       if (ticketsQuery.error) {
@@ -1862,7 +1948,7 @@ export const supportAdapter = {
             client_session_token: '',
             organization_name:
               (typeof t.organization_name === 'string' && t.organization_name.trim()) ||
-              orgLookup.get(t.organization_id) ||
+              (typeof t.organization_id === 'string' ? orgLookup.get(t.organization_id) : undefined) ||
               'Mi organización',
             ...(trust
               ? {
@@ -1891,12 +1977,13 @@ export const supportAdapter = {
       for (const remoteTicket of hydratedRemoteTickets) {
         mergedById.set(remoteTicket.id, remoteTicket);
       }
-      const hydratedTickets =
-        mergedById.size > 0
+      const hydratedTickets: SupportTicket[] | undefined = Array.isArray(rawTickets)
+        ? sortTicketsDeterministically(Array.from(mergedById.values()))
+        : mergedById.size > 0
           ? sortTicketsDeterministically(Array.from(mergedById.values()))
           : undefined;
 
-      if (hydratedTickets) {
+      if (hydratedTickets !== undefined) {
         writeLocalSilentIfChanged(
           TICKETS_STORAGE_KEY,
           stripSessionTokensForLocalStorage(hydratedTickets)
@@ -1907,7 +1994,7 @@ export const supportAdapter = {
         !devicesQuery.error && Array.isArray(devicesQuery.data)
           ? (devicesQuery.data as ClientDevice[])
           : undefined;
-      if (remoteDevices) {
+      if (remoteDevices !== undefined) {
         writeLocalSilentIfChanged(DEVICES_STORAGE_KEY, remoteDevices);
       }
 
@@ -2270,6 +2357,18 @@ export const supportAdapter = {
         | 'marketing_opt_in'
         | 'subscription_status'
         | 'anonymized_at'
+        | 'service_tier'
+        | 'price_adjustment_proposal'
+        | 'hardware_diagnosis_report'
+        | 'paused_at'
+        | 'reconnect_expires_at'
+        | 'pause_reason'
+        | 'disconnected_at'
+        | 'reconnection_deadline_at'
+        | 'recovery_email_sent_at'
+        | 'recovery_token'
+        | 'reconnection_attempts'
+        | 'diagnostic_snapshot'
       >
     >,
     existing: SupportTicket[],
@@ -2364,6 +2463,25 @@ export const supportAdapter = {
         if ('client_feedback' in patch) dbPatch.client_feedback = patch.client_feedback;
         if ('resolution_outcome' in patch)
           dbPatch.resolution_outcome = patch.resolution_outcome;
+        if ('service_tier' in patch) dbPatch.service_tier = patch.service_tier;
+        if ('price_adjustment_proposal' in patch)
+          dbPatch.price_adjustment_proposal = patch.price_adjustment_proposal;
+        if ('hardware_diagnosis_report' in patch)
+          dbPatch.hardware_diagnosis_report = patch.hardware_diagnosis_report;
+        if ('paused_at' in patch) dbPatch.paused_at = patch.paused_at;
+        if ('reconnect_expires_at' in patch)
+          dbPatch.reconnect_expires_at = patch.reconnect_expires_at;
+        if ('pause_reason' in patch) dbPatch.pause_reason = patch.pause_reason;
+        if ('disconnected_at' in patch) dbPatch.disconnected_at = patch.disconnected_at;
+        if ('reconnection_deadline_at' in patch)
+          dbPatch.reconnection_deadline_at = patch.reconnection_deadline_at;
+        if ('recovery_email_sent_at' in patch)
+          dbPatch.recovery_email_sent_at = patch.recovery_email_sent_at;
+        if ('recovery_token' in patch) dbPatch.recovery_token = patch.recovery_token;
+        if ('reconnection_attempts' in patch)
+          dbPatch.reconnection_attempts = patch.reconnection_attempts;
+        if ('diagnostic_snapshot' in patch)
+          dbPatch.diagnostic_snapshot = patch.diagnostic_snapshot;
 
         let updateError: unknown = null;
         if ('human_reviewed_at' in dbPatch && isStaffForTicket && staffClient) {
@@ -3459,7 +3577,219 @@ export const supportAdapter = {
     this.saveMembers(next);
     return next;
   },
+
+  loadServicePlans(): ServicePlanRecord[] {
+    if (typeof window === 'undefined') return DEFAULT_SERVICE_PLANS;
+    try {
+      const raw = window.localStorage.getItem(SERVICE_PLANS_STORAGE_KEY);
+      if (!raw) return DEFAULT_SERVICE_PLANS;
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        return DEFAULT_SERVICE_PLANS;
+      }
+      return parsed as ServicePlanRecord[];
+    } catch {
+      return DEFAULT_SERVICE_PLANS;
+    }
+  },
+
+  saveServicePlans(plans: ServicePlanRecord[]): ServicePlanRecord[] {
+    writeLocal(SERVICE_PLANS_STORAGE_KEY, plans);
+    return plans;
+  },
+
+  async upsertServicePlanRemote(plan: ServicePlanRecord): Promise<void> {
+    const supabase = getSupabaseClient();
+    if (!supabase || !isSupabaseConfigured()) return;
+    try {
+      await supabase.from('service_plans').upsert({
+        id: plan.id,
+        organization_id: plan.organization_id,
+        slug: plan.slug,
+        name: plan.name,
+        plan_group: plan.plan_group,
+        regular_price_usd: plan.regular_price_usd,
+        promo_price_usd: plan.promo_price_usd,
+        sla_minutes: plan.sla_minutes,
+        tier_min_volume: plan.tier_min_volume,
+        tier_max_volume: plan.tier_max_volume,
+        features: plan.features,
+        is_featured: plan.is_featured,
+        is_active: plan.is_active,
+        updated_at: new Date().toISOString(),
+      });
+    } catch {
+      // Fallback local gracefully preserved
+    }
+  },
+
+  async deleteServicePlanRemote(planId: string): Promise<void> {
+    const supabase = getSupabaseClient();
+    if (!supabase || !isSupabaseConfigured() || !isValidUuid(planId)) return;
+    try {
+      await supabase.from('service_plans').delete().eq('id', planId);
+    } catch {
+      // Fallback local gracefully preserved
+    }
+  },
+
+  loadCommissionRules(): CommissionRuleRecord[] {
+    if (typeof window === 'undefined') return DEFAULT_COMMISSION_RULES;
+    try {
+      const raw = window.localStorage.getItem(COMMISSION_RULES_STORAGE_KEY);
+      if (!raw) return DEFAULT_COMMISSION_RULES;
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        return DEFAULT_COMMISSION_RULES;
+      }
+      return parsed as CommissionRuleRecord[];
+    } catch {
+      return DEFAULT_COMMISSION_RULES;
+    }
+  },
+
+  saveCommissionRules(rules: CommissionRuleRecord[]): CommissionRuleRecord[] {
+    writeLocal(COMMISSION_RULES_STORAGE_KEY, rules);
+    return rules;
+  },
+
+  async upsertCommissionRuleRemote(rule: CommissionRuleRecord): Promise<void> {
+    const supabase = getSupabaseClient();
+    if (!supabase || !isSupabaseConfigured()) return;
+    try {
+      await supabase.from('commission_rules').upsert({
+        id: rule.id,
+        organization_id: rule.organization_id,
+        member_type: rule.member_type,
+        tier_label: rule.tier_label,
+        min_monthly_tickets: rule.min_monthly_tickets,
+        max_monthly_tickets: rule.max_monthly_tickets,
+        commission_percent: rule.commission_percent,
+        min_rating_required: rule.min_rating_required,
+        warranty_hold_hours: rule.warranty_hold_hours,
+        is_active: rule.is_active,
+        updated_at: new Date().toISOString(),
+      });
+    } catch {
+      // Fallback local gracefully preserved
+    }
+  },
+
+  async deleteCommissionRuleRemote(ruleId: string): Promise<void> {
+    const supabase = getSupabaseClient();
+    if (!supabase || !isSupabaseConfigured() || !isValidUuid(ruleId)) return;
+    try {
+      await supabase.from('commission_rules').delete().eq('id', ruleId);
+    } catch {
+      // Fallback local gracefully preserved
+    }
+  },
+
+  async syncAdminCatalogFromSupabase(): Promise<{
+    plans: ServicePlanRecord[];
+    commissionRules: CommissionRuleRecord[];
+    behavioralEvents: BehavioralEventRecord[];
+  }> {
+    const localPlans = this.loadServicePlans();
+    const localRules = this.loadCommissionRules();
+    const localEvents = loadBehavioralEvents();
+
+    const supabase = getSupabaseClient();
+    if (!supabase || !isSupabaseConfigured()) {
+      return {
+        plans: localPlans,
+        commissionRules: localRules,
+        behavioralEvents: localEvents,
+      };
+    }
+
+    let plans = localPlans;
+    let commissionRules = localRules;
+    let behavioralEvents = localEvents;
+
+    try {
+      const [plansRes, rulesRes, eventsRes] = await Promise.all([
+        supabase
+          .from('service_plans')
+          .select('*')
+          .order('plan_group', { ascending: true }),
+        supabase
+          .from('commission_rules')
+          .select('*')
+          .order('min_monthly_tickets', { ascending: true }),
+        supabase
+          .from('behavioral_events')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(400),
+      ]);
+
+      if (!plansRes.error && Array.isArray(plansRes.data) && plansRes.data.length > 0) {
+        plans = (plansRes.data as ServicePlanRecord[]).map((row) => ({
+          ...row,
+          regular_price_usd: Number(row.regular_price_usd) || 0,
+          promo_price_usd: Number(row.promo_price_usd) || 0,
+          sla_minutes: Number(row.sla_minutes) || 30,
+          tier_min_volume: Number(row.tier_min_volume) || 1,
+          tier_max_volume:
+            row.tier_max_volume === null || row.tier_max_volume === undefined
+              ? null
+              : Number(row.tier_max_volume),
+          features: Array.isArray(row.features) ? row.features : [],
+        }));
+        this.saveServicePlans(plans);
+      }
+
+      if (!rulesRes.error && Array.isArray(rulesRes.data) && rulesRes.data.length > 0) {
+        commissionRules = (rulesRes.data as CommissionRuleRecord[]).map((row) => ({
+          ...row,
+          min_monthly_tickets: Number(row.min_monthly_tickets) || 0,
+          max_monthly_tickets:
+            row.max_monthly_tickets === null || row.max_monthly_tickets === undefined
+              ? null
+              : Number(row.max_monthly_tickets),
+          commission_percent: Number(row.commission_percent) || 65,
+          min_rating_required: Number(row.min_rating_required) || 4.0,
+          warranty_hold_hours: Number(row.warranty_hold_hours) || 48,
+        }));
+        this.saveCommissionRules(commissionRules);
+      }
+
+      if (!eventsRes.error && Array.isArray(eventsRes.data) && eventsRes.data.length > 0) {
+        const remoteEvents = eventsRes.data as BehavioralEventRecord[];
+        const seen = new Set(remoteEvents.map((e) => e.id));
+        behavioralEvents = [
+          ...remoteEvents,
+          ...localEvents.filter((e) => !seen.has(e.id)),
+        ].slice(0, 500);
+      }
+    } catch {
+      // Fallback gracefully to local cache
+    }
+
+    return { plans, commissionRules, behavioralEvents };
+  },
 };
+
+registerBehavioralEventRemoteSink(async (event) => {
+  const supabase = getSupabaseClient();
+  if (!supabase || !isSupabaseConfigured()) return;
+  try {
+    await supabase.from('behavioral_events').insert({
+      id: event.id,
+      organization_id: event.organization_id,
+      session_id: event.session_id,
+      route: event.route,
+      event_type: event.event_type,
+      element_id: event.element_id,
+      element_label: event.element_label,
+      device_type: event.device_type,
+      metadata: event.metadata ?? {},
+    });
+  } catch {
+    // Non-blocking remote analytics sink
+  }
+});
 
 function isValidTechnicianApplication(
   item: unknown
@@ -3491,13 +3821,85 @@ export function loadTechnicianApplications(): TechnicianApplication[] {
   }
 }
 
+function sanitizeKycReference(
+  ref?: KycFileReference | null
+): KycFileReference | null {
+  if (!ref || typeof ref !== 'object') return null;
+  if (typeof ref.file_name !== 'string' || typeof ref.storage_path !== 'string') {
+    return null;
+  }
+  return {
+    file_name: ref.file_name.slice(0, 100),
+    mime_type: String(ref.mime_type || '').slice(0, 64),
+    size_bytes: Number.isFinite(ref.size_bytes) ? Math.max(0, Math.round(ref.size_bytes)) : 0,
+    storage_bucket: KYC_STORAGE_BUCKET,
+    storage_path: ref.storage_path.slice(0, 220),
+    uploaded_at:
+      typeof ref.uploaded_at === 'string' && ref.uploaded_at.trim()
+        ? ref.uploaded_at
+        : new Date().toISOString(),
+    status: ref.status === 'uploaded' ? 'uploaded' : 'pending_upload',
+  };
+}
+
+export async function uploadKycDocumentToStorage(
+  file: File,
+  kind: KycDocumentKind,
+  applicationId: string
+): Promise<{ ok: boolean; reference?: KycFileReference; error?: string }> {
+  const validation = validateKycFile(file, kind);
+  if (!validation.valid) {
+    return { ok: false, error: validation.error };
+  }
+
+  const baseRef = buildKycFileReference(file, kind, applicationId, 'pending_upload');
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return { ok: true, reference: baseRef };
+  }
+
+  try {
+    const { error } = await supabase.storage
+      .from(KYC_STORAGE_BUCKET)
+      .upload(baseRef.storage_path, file, {
+        contentType: baseRef.mime_type,
+        cacheControl: '3600',
+        upsert: false,
+      });
+    if (error) {
+      // Fall back safely to metadata-only reference (never store raw binary in localStorage)
+      return { ok: true, reference: baseRef };
+    }
+    return {
+      ok: true,
+      reference: {
+        ...baseRef,
+        status: 'uploaded',
+      },
+    };
+  } catch {
+    return { ok: true, reference: baseRef };
+  }
+}
+
 export function saveTechnicianApplication(
   application: TechnicianApplication
 ): TechnicianApplication[] {
+  const sanitizedApplication: TechnicianApplication = {
+    ...application,
+    id_document_ref: sanitizeKycReference(application.id_document_ref),
+    kyc_selfie_ref: sanitizeKycReference(application.kyc_selfie_ref),
+    certification_files: Array.isArray(application.certification_files)
+      ? application.certification_files
+          .map((item) => sanitizeKycReference(item))
+          .filter((item): item is KycFileReference => item !== null)
+          .slice(0, 2)
+      : [],
+  };
   const existing = loadTechnicianApplications();
   const next = [
-    application,
-    ...existing.filter((item) => item.id !== application.id),
+    sanitizedApplication,
+    ...existing.filter((item) => item.id !== sanitizedApplication.id),
   ];
   if (typeof window !== 'undefined') {
     try {

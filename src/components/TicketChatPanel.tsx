@@ -1,12 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
-import { MessageSquare, Send } from 'lucide-react';
-import type { MessageSenderRole, TicketMessage } from '../types/support';
+import { MessageSquare, Send, ShieldAlert } from 'lucide-react';
+import type {
+  MessageSenderRole,
+  PolicyInfractionRecord,
+  TicketMessage,
+} from '../types/support';
+import { inspectChatMessage } from '../utils/chatGuard';
+import { recordPolicyInfraction } from '../services/governanceService';
+import { getSupabaseClient } from '../lib/supabaseClient';
 
 interface TicketChatPanelProps {
+  ticketId?: string;
   ticketCode: string;
   messages: TicketMessage[];
   currentRole: MessageSenderRole;
+  senderId?: string | null;
+  senderLabel?: string;
+  clientSessionToken?: string | null;
   onSendMessage: (messageText: string) => Promise<boolean | void> | void;
+  onPolicyInfraction?: (infraction: PolicyInfractionRecord) => void;
   disabled?: boolean;
 }
 
@@ -89,14 +101,20 @@ function getContextualClientQuickReplies(messages: TicketMessage[]): string[] {
 }
 
 export function TicketChatPanel({
+  ticketId,
   ticketCode,
   messages,
   currentRole,
+  senderId,
+  senderLabel,
+  clientSessionToken,
   onSendMessage,
+  onPolicyInfraction,
   disabled = false,
 }: TicketChatPanelProps) {
   const [draftMessage, setDraftMessage] = useState('');
   const [isSending, setIsSending] = useState(false);
+  const [policyWarning, setPolicyWarning] = useState<string | null>(null);
   const listEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -106,6 +124,43 @@ export function TicketChatPanel({
   const sendMessageText = async (text: string) => {
     const trimmed = text.trim();
     if (!trimmed || disabled || isSending) return;
+
+    const guardResult = inspectChatMessage(trimmed);
+    if (!guardResult.allowed && guardResult.primaryType) {
+      setPolicyWarning(
+        guardResult.userWarning ||
+          'Mensaje bloqueado por política anti-desintermediación y seguridad.'
+      );
+      let accessToken: string | null = null;
+      if (currentRole !== 'client') {
+        try {
+          const supabase = getSupabaseClient();
+          const session = supabase
+            ? (await supabase.auth.getSession()).data.session
+            : null;
+          accessToken = session?.access_token ?? null;
+        } catch {
+          accessToken = null;
+        }
+      }
+      const recorded = await recordPolicyInfraction({
+        ticketId: ticketId || ticketCode,
+        ticketCode,
+        senderRole: currentRole,
+        senderId: senderId ?? null,
+        senderLabel:
+          senderLabel ||
+          (currentRole === 'technician' ? 'Técnico Especialista' : 'Cliente'),
+        infractionType: guardResult.primaryType,
+        redactedExcerpt: guardResult.redactedExcerpt,
+        accessToken,
+        clientSessionToken: clientSessionToken ?? null,
+      });
+      onPolicyInfraction?.(recorded);
+      return;
+    }
+
+    setPolicyWarning(null);
     setIsSending(true);
     try {
       const result = await onSendMessage(trimmed);
@@ -223,6 +278,21 @@ export function TicketChatPanel({
         </div>
       )}
 
+      {/* Security Policy Warning Banner */}
+      {policyWarning && (
+        <div
+          role="alert"
+          data-testid="chat-policy-warning"
+          className="px-3.5 py-2.5 border-t border-rose-200 bg-rose-50 text-rose-900 text-xs flex items-start gap-2"
+        >
+          <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="space-y-0.5">
+            <p className="font-semibold">Envío bloqueado · Política de seguridad y no elusión</p>
+            <p className="text-[11px] leading-relaxed text-rose-800">{policyWarning}</p>
+          </div>
+        </div>
+      )}
+
       {/* Composer */}
       <form
         onSubmit={(e) => void handleSubmit(e)}
@@ -236,7 +306,10 @@ export function TicketChatPanel({
           type="text"
           disabled={disabled || isSending}
           value={draftMessage}
-          onChange={(e) => setDraftMessage(e.target.value)}
+          onChange={(e) => {
+            setDraftMessage(e.target.value);
+            if (policyWarning) setPolicyWarning(null);
+          }}
           placeholder={
             disabled
               ? 'Ticket cerrado'

@@ -1,13 +1,20 @@
 import { useEffect, useState } from 'react';
 import {
   Award,
+  Camera,
   Check,
   CheckCircle2,
   Copy,
+  Eye,
+  FileBadge2,
   FileSignature,
+  Globe2,
+  IdCard,
   Loader2,
   Mail,
+  Phone,
   RefreshCw,
+  ShieldCheck,
   UserCheck,
   XCircle,
 } from 'lucide-react';
@@ -16,6 +23,11 @@ import {
   fetchTechnicianApplicationsForAdmin,
 } from '../../services/technicianApplicationService';
 import type { TechnicianApplication } from '../../types/support';
+import {
+  formatIdentityDocumentTypeLabel,
+  formatKycFileSize,
+} from '../../utils/kycValidation';
+import { TechnicianApplicationDrawer } from './TechnicianApplicationDrawer';
 
 function getRecommendationBadge(
   rec: TechnicianApplication['recommendation']
@@ -73,6 +85,8 @@ export function TechnicianApplicationsPanel() {
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [selectedApplication, setSelectedApplication] =
+    useState<TechnicianApplication | null>(null);
 
   const loadList = async () => {
     setLoading(true);
@@ -105,7 +119,9 @@ export function TechnicianApplicationsPanel() {
           res.emailDeliveryStatus === 'sent'
             ? 'Correo enviado por Gmail SMTP.'
             : res.emailDeliveryStatus === 'simulated'
-            ? 'Modo simulado (sin credenciales Gmail): enlace de registro listo para copiar.'
+            ? import.meta.env.PROD
+              ? 'Enlace único de registro generado (envío SMTP pendiente de configuración).'
+              : 'Modo simulado (sin credenciales Gmail): enlace de registro listo para copiar.'
             : 'Decisión guardada, pero falló el envío SMTP.';
         setNotice(
           decision === 'approved'
@@ -140,7 +156,7 @@ export function TechnicianApplicationsPanel() {
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-base font-bold text-[#0F172A] flex items-center gap-2">
               <UserCheck className="w-4 h-4 text-[#2563EB]" aria-hidden="true" />
-              <span>Postulantes Técnicos (/postular)</span>
+              <span>Solicitudes de Ingreso (/red-especialistas)</span>
             </h3>
             {pendingCount > 0 && (
               <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-mono text-[11px] font-bold">
@@ -149,8 +165,8 @@ export function TechnicianApplicationsPanel() {
             )}
           </div>
           <p className="text-xs text-[#64748B]">
-            Revisa evaluaciones de conocimientos + actitud y aprueba en 1 clic para enviar
-            el enlace único de registro (72 h) vía Gmail.
+            Verifica expediente KYC (identidad + selfie), certificaciones y evaluación técnica
+            antes de aprobar y emitir el enlace único de incorporación (72 h) vía Gmail.
           </p>
         </div>
 
@@ -163,13 +179,19 @@ export function TechnicianApplicationsPanel() {
             }`}
           >
             <Mail className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{gmailConfigured ? 'Gmail SMTP activo' : 'Gmail en modo simulado'}</span>
+            <span>
+              {gmailConfigured
+                ? 'Gmail SMTP activo'
+                : import.meta.env.PROD
+                ? 'SMTP pendiente de configuración'
+                : 'Gmail en modo simulado'}
+            </span>
           </span>
           <button
             type="button"
             onClick={() => void loadList()}
             disabled={loading}
-            aria-label="Actualizar postulantes"
+            aria-label="Actualizar solicitudes de ingreso"
             className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:text-[#0F172A] hover:bg-slate-50 transition-colors"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
@@ -190,16 +212,16 @@ export function TechnicianApplicationsPanel() {
       {loading ? (
         <div className="py-8 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
           <Loader2 className="w-4 h-4 animate-spin text-[#2563EB]" aria-hidden="true" />
-          <span>Cargando postulaciones...</span>
+          <span>Cargando solicitudes de ingreso...</span>
         </div>
       ) : applications.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center space-y-1">
           <p className="text-xs font-semibold text-[#0F172A]">
-            Aún no hay postulaciones técnicas registradas
+            Aún no hay solicitudes de ingreso registradas
           </p>
           <p className="text-xs text-slate-500">
-            Cuando un candidato complete la evaluación en <code>/postular</code>, aparecerá aquí
-            listo para aprobación en 1 clic.
+            Cuando un especialista complete su perfil KYC y evaluación en{' '}
+            <code>/red-especialistas</code>, aparecerá aquí listo para revisión y aprobación.
           </p>
         </div>
       ) : (
@@ -208,6 +230,15 @@ export function TechnicianApplicationsPanel() {
             const recBadge = getRecommendationBadge(app.recommendation);
             const statusBadge = getStatusBadge(app.status);
             const isBusy = processingId === app.id;
+            const hasKycId = Boolean(app.id_document_ref);
+            const hasKycSelfie = Boolean(app.kyc_selfie_ref);
+            const certFiles = Array.isArray(app.certification_files)
+              ? app.certification_files
+              : [];
+            const languages = Array.isArray(app.languages) && app.languages.length > 0
+              ? app.languages
+              : ['ES'];
+
             return (
               <div
                 key={app.id}
@@ -227,13 +258,28 @@ export function TechnicianApplicationsPanel() {
                       >
                         {recBadge.label}
                       </span>
+                      <span className="px-2 py-0.5 rounded-full border border-slate-200 bg-white text-[10px] font-mono font-semibold text-slate-700">
+                        {languages.join(' / ')}
+                      </span>
                     </div>
-                    <p className="text-xs text-slate-600">
-                      <span className="font-mono">{app.email}</span> · {app.country} ·{' '}
+                    <p className="text-xs text-slate-600 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                      <span className="font-mono">{app.email}</span>
+                      {app.phone && (
+                        <span className="inline-flex items-center gap-1 font-mono text-slate-700">
+                          <Phone className="w-3 h-3 text-slate-400" aria-hidden="true" />
+                          <span>{app.phone}</span>
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1">
+                        <Globe2 className="w-3 h-3 text-slate-400" aria-hidden="true" />
+                        <span>
+                          {app.country} · <span className="font-mono text-[11px]">{app.timezone}</span>
+                        </span>
+                      </span>
                       <strong>
                         {app.modality === 'full_time'
-                          ? 'Disponibilidad amplia independiente'
-                          : 'Disponibilidad parcial independiente'}
+                          ? 'Disponibilidad amplia'
+                          : 'Disponibilidad parcial'}
                       </strong>
                     </p>
                   </div>
@@ -252,16 +298,102 @@ export function TechnicianApplicationsPanel() {
                   </div>
                 </div>
 
+                {/* Expediente de Identidad & KYC */}
+                <div className="rounded-xl border border-slate-200/80 bg-white p-3 grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px]">
+                  <div className="space-y-1 min-w-0">
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#0F172A]">
+                      <IdCard className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
+                      <span>Identificación oficial</span>
+                    </span>
+                    <p className="text-slate-600 truncate">
+                      <strong>{formatIdentityDocumentTypeLabel(app.document_type)}:</strong>{' '}
+                      <span className="font-mono text-[#0F172A]">
+                        {app.document_number || 'No registrado'}
+                      </span>
+                    </p>
+                  </div>
+
+                  <div className="space-y-1 min-w-0">
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#0F172A]">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                      <span>Verificación KYC (Bucket privado)</span>
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium ${
+                          hasKycId
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                        }`}
+                        title={
+                          app.id_document_ref
+                            ? `${app.id_document_ref.file_name} (${formatKycFileSize(app.id_document_ref.size_bytes)}) · ${app.id_document_ref.storage_bucket}/${app.id_document_ref.storage_path}`
+                            : 'Sin documento adjunto'
+                        }
+                      >
+                        <FileBadge2 className="w-3 h-3" aria-hidden="true" />
+                        <span>
+                          {hasKycId
+                            ? `ID adjunto (${formatKycFileSize(app.id_document_ref!.size_bytes)})`
+                            : 'ID pendiente'}
+                        </span>
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium ${
+                          hasKycSelfie
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                        }`}
+                        title={
+                          app.kyc_selfie_ref
+                            ? `${app.kyc_selfie_ref.file_name} (${formatKycFileSize(app.kyc_selfie_ref.size_bytes)})`
+                            : 'Sin selfie KYC adjunta'
+                        }
+                      >
+                        <Camera className="w-3 h-3" aria-hidden="true" />
+                        <span>
+                          {hasKycSelfie
+                            ? `Selfie KYC (${formatKycFileSize(app.kyc_selfie_ref!.size_bytes)})`
+                            : 'Selfie pendiente'}
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1 min-w-0">
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#0F172A]">
+                      <Award className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                      <span>Certificaciones adjuntas</span>
+                    </span>
+                    {certFiles.length > 0 ? (
+                      <div className="flex flex-wrap gap-1">
+                        {certFiles.map((cert) => (
+                          <span
+                            key={cert.storage_path}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-50 border border-slate-200 text-slate-700 max-w-full truncate"
+                            title={`${cert.file_name} (${formatKycFileSize(cert.size_bytes)})`}
+                          >
+                            <span className="truncate max-w-[130px]">{cert.file_name}</span>
+                            <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                              {formatKycFileSize(cert.size_bytes)}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    ) : app.certifications ? (
+                      <p className="text-slate-600 truncate" title={app.certifications}>
+                        {app.certifications}
+                      </p>
+                    ) : (
+                      <p className="text-slate-500">Sin certificaciones adjuntas</p>
+                    )}
+                  </div>
+                </div>
+
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-slate-600">
                   <span>
                     <strong>Especialidades:</strong> {app.specialties.join(' · ')}
                   </span>
-                  {app.certifications && (
-                    <span className="inline-flex items-center gap-1">
-                      <Award className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
-                      <span>{app.certifications}</span>
-                    </span>
-                  )}
                   <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
                     <FileSignature className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>
@@ -273,7 +405,10 @@ export function TechnicianApplicationsPanel() {
                 {app.debug_register_url && app.status === 'approved' && (
                   <div className="rounded-lg bg-blue-50/80 border border-blue-200 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
                     <span className="text-[#1D4ED8] truncate">
-                      <strong>Enlace único (simulado):</strong> {app.debug_register_url}
+                      <strong>
+                        {import.meta.env.PROD ? 'Enlace único de registro:' : 'Enlace único (simulado):'}
+                      </strong>{' '}
+                      {app.debug_register_url}
                     </span>
                     <button
                       type="button"
@@ -295,40 +430,66 @@ export function TechnicianApplicationsPanel() {
                   </div>
                 )}
 
-                {app.status !== 'registered' && (
-                  <div className="pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleDecision(app, 'rejected')}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700 text-xs font-semibold text-slate-700 transition-colors disabled:opacity-50"
-                    >
-                      <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Rechazar y notificar</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleDecision(app, 'approved')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold shadow-xs transition-colors disabled:opacity-50"
-                    >
-                      {isBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Mail className="w-3.5 h-3.5" aria-hidden="true" />
-                      )}
-                      <span>
-                        {app.status === 'approved'
-                          ? 'Reenviar link Gmail'
-                          : 'Aprobar y enviar Gmail'}
-                      </span>
-                    </button>
-                  </div>
-                )}
+                <div className="pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    data-testid={`open-kyc-drawer-${app.id}`}
+                    onClick={() => setSelectedApplication(app)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#2563EB]/30 bg-blue-50/70 hover:bg-[#2563EB] hover:text-white text-xs font-semibold text-[#1D4ED8] transition-colors cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Ver expediente KYC y evaluación</span>
+                  </button>
+
+                  {app.status !== 'registered' && (
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleDecision(app, 'rejected')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700 text-xs font-semibold text-slate-700 transition-colors disabled:opacity-50"
+                      >
+                        <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Rechazar y notificar</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleDecision(app, 'approved')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold shadow-xs transition-colors disabled:opacity-50"
+                      >
+                        {isBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {app.status === 'approved'
+                            ? 'Reenviar link Gmail'
+                            : 'Aprobar y enviar Gmail'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             );
           })}
         </div>
+      )}
+
+      {selectedApplication && (
+        <TechnicianApplicationDrawer
+          application={selectedApplication}
+          onClose={() => setSelectedApplication(null)}
+          onUpdated={(updatedApp, nextNotice) => {
+            setApplications((prev) =>
+              prev.map((item) => (item.id === updatedApp.id ? updatedApp : item))
+            );
+            setSelectedApplication(updatedApp);
+            setNotice(nextNotice);
+          }}
+        />
       )}
     </div>
   );

@@ -60,11 +60,15 @@ export function classifySingleFile(rawPath) {
       reason: 'Autenticación de usuarios, verificación +18 y recuperación de credenciales',
     };
   }
-  if (file === 'src/utils/ticketLogic.ts') {
+  if (
+    file === 'src/utils/ticketLogic.ts' ||
+    file === 'src/utils/techEvaluation.ts' ||
+    file === 'src/utils/adminLogic.ts'
+  ) {
     return {
       file,
       level: RISK_LEVELS.HIGH,
-      reason: 'Lógica financiera pura, tarifas, comisiones sobre neto, +18 y tokens',
+      reason: 'Lógica financiera pura, tarifas, comisiones diferenciadas sobre neto, RBAC /admin, evaluación técnica y tokens',
     };
   }
   if (baseName === '.env' || baseName.startsWith('.env.')) {

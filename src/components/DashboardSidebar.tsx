@@ -14,6 +14,7 @@ import {
   PanelLeftOpen,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   Ticket,
   Users,
   X,
@@ -46,6 +47,7 @@ interface DashboardSidebarProps {
   customRbacMatrix?: Partial<Record<OrganizationRole, RbacPermission[]>>;
   onSignOut: () => void;
   onOpenPublicPortal?: () => void;
+  onOpenAdminPanel?: () => void;
 }
 
 export function DashboardSidebar({
@@ -65,6 +67,7 @@ export function DashboardSidebar({
   customRbacMatrix,
   onSignOut,
   onOpenPublicPortal,
+  onOpenAdminPanel,
 }: DashboardSidebarProps) {
   const [orgMenuOpen, setOrgMenuOpen] = useState(false);
 
@@ -375,6 +378,29 @@ export function DashboardSidebar({
               </p>
             </div>
           )}
+
+          {(operatorRole === 'owner' || operatorRole === 'admin') &&
+            onOpenAdminPanel && (
+              <button
+                type="button"
+                data-testid="sidebar-admin-panel-link"
+                title={isCompact ? 'Panel Ejecutivo (/admin)' : undefined}
+                aria-label={isCompact ? 'Ir al Panel Ejecutivo' : undefined}
+                onClick={() => {
+                  onCloseMobile();
+                  onOpenAdminPanel();
+                }}
+                className={`w-full min-h-[44px] rounded-xl bg-[#162C52] hover:bg-[#1D3A6B] border border-[#2563EB]/40 text-xs font-semibold text-white flex items-center transition-colors ${
+                  isCompact ? 'justify-center px-2' : 'justify-between px-3 py-2'
+                }`}
+              >
+                {!isCompact && <span>Panel Ejecutivo (/admin)</span>}
+                <ShieldCheck
+                  className="w-4 h-4 text-[#10B981] shrink-0"
+                  aria-hidden="true"
+                />
+              </button>
+            )}
 
           {onOpenPublicPortal && (
             <button

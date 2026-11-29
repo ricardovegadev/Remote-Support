@@ -8,7 +8,7 @@ import type {
   SupportTicket,
 } from '../types/support';
 import {
-  buildTechnicalResolutionSummary,
+  buildStandardizedTechnicalReport,
   deriveInitialDiagnosisSummary,
   getSuggestedTierForCategory,
 } from '../utils/ticketLogic';
@@ -176,10 +176,31 @@ export async function runAiReportGenerator(
         data.creditsCharged ?? 1
       );
     }
-    return { report: data.report, source: data.source };
+    const rawReport = String(data.report ?? '').trim();
+    const hasSlaMetrics =
+      /Tiempo de respuesta SLA:/i.test(rawReport) &&
+      /Duración de sesión:/i.test(rawReport);
+    const standardizedReport = hasSlaMetrics
+      ? rawReport
+      : buildStandardizedTechnicalReport({
+          ticket,
+          rootCause: ticket.ai_diagnosis_summary || ticket.problem_description,
+          actionsTaken: rawReport || rawNotes,
+          preventiveRecommendations: includePreventive
+            ? undefined
+            : 'N/A (regla preventiva desactivada por gobernanza).',
+        });
+    return { report: standardizedReport, source: data.source };
   } catch {
     return {
-      report: buildTechnicalResolutionSummary(ticket, rawNotes, includePreventive),
+      report: buildStandardizedTechnicalReport({
+        ticket,
+        rootCause: ticket.ai_diagnosis_summary || ticket.problem_description,
+        actionsTaken: rawNotes.trim() || undefined,
+        preventiveRecommendations: includePreventive
+          ? undefined
+          : 'N/A (regla preventiva desactivada por gobernanza).',
+      }),
       source: 'fallback',
     };
   }

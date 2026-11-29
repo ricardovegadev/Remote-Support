@@ -194,7 +194,7 @@ export function AnalyticsView({
                 >
                   {serverSummary?.status === 'degraded' ? 'Degradado' : 'En línea'}
                 </span>
-                {!isSupabaseConfigured() && (
+                {!import.meta.env.PROD && !isSupabaseConfigured() && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-100 text-amber-900">
                     DEMO
                   </span>

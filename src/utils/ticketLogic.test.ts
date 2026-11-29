@@ -51,6 +51,7 @@ import {
   normalizeRustDeskId,
   OFFICIAL_RUSTDESK_RELEASES_URL,
   parseAppRoute,
+  shouldRedirectLegacySpecialistsPath,
   sortTicketsByUrgencyAndSla,
   TECHNICIAN_COMMISSION_TIERS,
   validateRegistrationPassword,
@@ -59,6 +60,12 @@ import {
   validateStep2,
   validateStep3,
 } from './ticketLogic';
+import {
+  buildKycFileReference,
+  findSpecialistCountry,
+  KYC_MAX_FILE_BYTES,
+  validateKycFile,
+} from './kycValidation';
 import {
   ASSESSMENT_DURATION_SECONDS,
   TECHNICIAN_ASSESSMENT_QUESTIONS,
@@ -404,16 +411,16 @@ test('createTicketFromDraft generates cryptographic 64-char hex client_session_t
   assert.equal(tA.consent_accepted, false);
 });
 
-test('parseAppRoute resolves /postular and /trabaja-con-nosotros to technician_apply', () => {
+test('parseAppRoute resolves /red-especialistas and flags legacy specialist aliases for silent redirect', () => {
+  assert.deepEqual(parseAppRoute('/red-especialistas'), {
+    view: 'technician_apply',
+    ticketCode: null,
+  });
+  assert.deepEqual(parseAppRoute('/red-especialistas/'), {
+    view: 'technician_apply',
+    ticketCode: null,
+  });
   assert.deepEqual(parseAppRoute('/postular'), {
-    view: 'technician_apply',
-    ticketCode: null,
-  });
-  assert.deepEqual(parseAppRoute('/postular/'), {
-    view: 'technician_apply',
-    ticketCode: null,
-  });
-  assert.deepEqual(parseAppRoute('/POSTULAR'), {
     view: 'technician_apply',
     ticketCode: null,
   });
@@ -421,6 +428,41 @@ test('parseAppRoute resolves /postular and /trabaja-con-nosotros to technician_a
     view: 'technician_apply',
     ticketCode: null,
   });
+  assert.equal(shouldRedirectLegacySpecialistsPath('/postular'), true);
+  assert.equal(shouldRedirectLegacySpecialistsPath('/POSTULAR/'), true);
+  assert.equal(shouldRedirectLegacySpecialistsPath('/red-especialistas'), false);
+});
+
+test('KYC validation enforces MIME allowlist, 4 MB ceiling, and metadata-only references', () => {
+  assert.equal(
+    validateKycFile({ name: 'dni.pdf', type: 'application/pdf', size: 512_000 }, 'id_document').valid,
+    true
+  );
+  assert.equal(
+    validateKycFile({ name: 'selfie.pdf', type: 'application/pdf', size: 200_000 }, 'kyc_selfie').valid,
+    false
+  );
+  assert.equal(
+    validateKycFile({ name: 'selfie.jpg', type: 'image/jpeg', size: 900_000 }, 'kyc_selfie').valid,
+    true
+  );
+  assert.equal(
+    validateKycFile(
+      { name: 'oversized.png', type: 'image/png', size: KYC_MAX_FILE_BYTES + 1 },
+      'id_document'
+    ).valid,
+    false
+  );
+  const ref = buildKycFileReference(
+    { name: '../../mi cédula.pdf', type: 'application/pdf', size: 120_000 },
+    'id_document',
+    'app-123'
+  );
+  assert.equal(ref.storage_bucket, 'kyc-documents');
+  assert.equal(ref.storage_path.includes('..'), false);
+  const ec = findSpecialistCountry('Ecuador');
+  assert.equal(ec?.dialCode, '+593');
+  assert.equal(ec?.defaultTimezone, 'America/Guayaquil');
 });
 
 test('NDA version constants expose official dual NDA identifiers', () => {
@@ -1004,8 +1046,622 @@ test('ADR-06: 1-5 star rating recalculation, short name formatting, and extended
   assert.equal(getTicketStatusLabel('refunded'), 'Anulado / Reembolsado');
 });
 
+test('Geo-Currency: detects country from timezone/locale and formats transparent local prices without mutating USD base', async () => {
+  const {
+    convertUsdToLocal,
+    DEFAULT_USD_RATES,
+    detectCountryFromBrowser,
+    extractCountryFromAcceptLanguage,
+    formatLocalPrice,
+    getCurrencyForCountry,
+  } = await import('./currency');
 
+  assert.equal(detectCountryFromBrowser({ timeZone: 'America/Mexico_City', locale: 'es-MX' }), 'MX');
+  assert.equal(detectCountryFromBrowser({ timeZone: 'America/Bogota', locale: 'en-US' }), 'CO');
+  assert.equal(detectCountryFromBrowser({ timeZone: 'America/Guayaquil', locale: 'es-EC' }), 'EC');
+  assert.equal(detectCountryFromBrowser({ timeZone: 'Europe/Madrid', locale: 'es-ES' }), 'ES');
+  assert.equal(detectCountryFromBrowser({ timeZone: 'UTC', locale: 'es-PE' }), 'PE');
+  assert.equal(extractCountryFromAcceptLanguage('es-CL,es;q=0.9,en;q=0.8'), 'CL');
+  assert.equal(extractCountryFromAcceptLanguage('pt-BR,pt;q=0.9'), 'BR');
 
+  assert.equal(getCurrencyForCountry('EC'), 'USD');
+  assert.equal(getCurrencyForCountry('MX'), 'MXN');
+  assert.equal(getCurrencyForCountry('CO'), 'COP');
+  assert.equal(getCurrencyForCountry('ES'), 'EUR');
+  assert.equal(getCurrencyForCountry('ZZ'), 'USD');
 
+  const usd15 = formatLocalPrice(15, 'USD', DEFAULT_USD_RATES);
+  assert.equal(usd15.primary, '$15 USD');
+  assert.equal(usd15.isConverted, false);
+  assert.equal(usd15.usdReference, null);
 
+  const customRates = { ...DEFAULT_USD_RATES, MXN: 20, COP: 4000, EUR: 0.92 };
+  assert.equal(convertUsdToLocal(15, 'MXN', customRates), 300);
+  assert.equal(convertUsdToLocal(15, 'COP', customRates), 60000);
+  assert.equal(convertUsdToLocal(15, 'EUR', customRates), 13.8);
 
+  const mxn29 = formatLocalPrice(29, 'MXN', customRates);
+  assert.equal(mxn29.isConverted, true);
+  assert.equal(mxn29.amountUsd, 29);
+  assert.equal(mxn29.amountLocal, 580);
+  assert.equal(mxn29.usdReference, '≈ $29 USD');
+  assert.equal(mxn29.primary, '$580 MXN');
+  assert.equal(mxn29.compact, '$580 MXN');
+
+  const eur79 = formatLocalPrice(79, 'EUR', customRates, { suffix: '/mes' });
+  assert.equal(eur79.isConverted, true);
+  assert.equal(eur79.usdReference, '≈ $79 USD/mes');
+  assert.match(eur79.primary, /EUR\/mes$/);
+});
+
+test('Country Selector: supports accent-insensitive search, country metadata, and private IP filtering', async () => {
+  const {
+    SUPPORTED_COUNTRIES,
+    filterCountries,
+    getCountryOption,
+    isPrivateIpAddress,
+  } = await import('./currency');
+
+  assert.ok(SUPPORTED_COUNTRIES.length >= 20);
+  assert.equal(getCountryOption('CO').currencyCode, 'COP');
+  assert.equal(getCountryOption('UK').code, 'GB');
+  assert.equal(getCountryOption('ZZ').code, 'US');
+
+  // Accent-insensitive search by country name, ISO code, or currency code
+  assert.ok(filterCountries('mexico').some((c) => c.code === 'MX'));
+  assert.ok(filterCountries('peru').some((c) => c.code === 'PE'));
+  assert.ok(filterCountries('espana').some((c) => c.code === 'ES'));
+  assert.ok(filterCountries('cop').some((c) => c.code === 'CO'));
+  assert.equal(filterCountries('noexiste123').length, 0);
+
+  // Private/loopback IP filter prevents unnecessary external geo-IP requests
+  assert.equal(isPrivateIpAddress('127.0.0.1'), true);
+  assert.equal(isPrivateIpAddress('::ffff:127.0.0.1'), true);
+  assert.equal(isPrivateIpAddress('10.0.0.5'), true);
+  assert.equal(isPrivateIpAddress('172.20.1.4'), true);
+  assert.equal(isPrivateIpAddress('192.168.1.10'), true);
+  assert.equal(isPrivateIpAddress('8.8.8.8'), false);
+  assert.equal(isPrivateIpAddress('181.39.12.44'), false);
+});
+
+test('P0 Unified CSAT: normalizeCsatSubmission maps standard and legacy payload aliases to client_rating/client_feedback/dispute_reason', async () => {
+  const { normalizeCsatSubmission } = await import('./ticketLogic');
+
+  // 1. Standard resolved payload
+  const std = normalizeCsatSubmission({
+    resolved: true,
+    rating: 5,
+    comment: '  Atención rápida y clara  ',
+  });
+  assert.equal(std.ok, true);
+  if (std.ok) {
+    assert.equal(std.value.resolved, true);
+    assert.equal(std.value.client_rating, 5);
+    assert.equal(std.value.client_feedback, 'Atención rápida y clara');
+    assert.equal(std.value.dispute_reason, null);
+  }
+
+  // 2. Legacy aliases (csat_rating / csat_comment) normalized to unified columns
+  const legacy = normalizeCsatSubmission({
+    resolved: true,
+    csat_rating: 4,
+    csat_comment: 'Todo bien resuelto',
+  });
+  assert.equal(legacy.ok, true);
+  if (legacy.ok) {
+    assert.equal(legacy.value.client_rating, 4);
+    assert.equal(legacy.value.client_feedback, 'Todo bien resuelto');
+    assert.equal(legacy.value.dispute_reason, null);
+  }
+
+  // 3. Invalid rating rejected
+  const badRange = normalizeCsatSubmission({ resolved: true, rating: 7 });
+  assert.equal(badRange.ok, false);
+
+  const missingRating = normalizeCsatSubmission({ resolved: true });
+  assert.equal(missingRating.ok, false);
+
+  // 4. Dispute payload (resolved=false) requires >=10 chars and clears rating/feedback
+  const shortDispute = normalizeCsatSubmission({
+    resolved: false,
+    disputeReason: 'Muy corto',
+  });
+  assert.equal(shortDispute.ok, false);
+
+  const validDispute = normalizeCsatSubmission({
+    resolved: false,
+    dispute_reason: 'El error de impresora volvió al reiniciar el equipo.',
+  });
+  assert.equal(validDispute.ok, true);
+  if (validDispute.ok) {
+    assert.equal(validDispute.value.resolved, false);
+    assert.equal(validDispute.value.client_rating, null);
+    assert.equal(validDispute.value.client_feedback, null);
+    assert.equal(
+      validDispute.value.dispute_reason,
+      'El error de impresora volvió al reiniciar el equipo.'
+    );
+  }
+});
+
+test('P1 Reassign & Handover: validateHandoverNotes and canReassignOrEscalateTicket enforce >=15 chars and RBAC', async () => {
+  const {
+    HANDOVER_NOTES_MIN_LENGTH,
+    validateHandoverNotes,
+    canReassignOrEscalateTicket,
+  } = await import('./ticketLogic');
+
+  assert.equal(HANDOVER_NOTES_MIN_LENGTH, 15);
+  assert.equal(validateHandoverNotes('').ok, false);
+  assert.equal(validateHandoverNotes('   corto 123   ').ok, false);
+
+  const validNotes = validateHandoverNotes(
+    '  Se diagnosticó driver corrupto; se probó reinicio de spooler, requiere nivel 2.  '
+  );
+  assert.equal(validNotes.ok, true);
+  if (validNotes.ok) {
+    assert.equal(
+      validNotes.value,
+      'Se diagnosticó driver corrupto; se probó reinicio de spooler, requiere nivel 2.'
+    );
+  }
+
+  const techA = '00000000-0000-4000-8000-000000000101';
+  const techB = '00000000-0000-4000-8000-000000000102';
+  const activeTicket = {
+    status: 'in_progress' as const,
+    assigned_technician_id: techA,
+    assigned_to: techA,
+  };
+  const readyTicket = {
+    status: 'ready_to_connect' as const,
+    assigned_technician_id: null,
+    assigned_to: null,
+  };
+  const resolvedTicket = {
+    status: 'resolved' as const,
+    assigned_technician_id: techA,
+    assigned_to: techA,
+  };
+
+  assert.equal(canReassignOrEscalateTicket(activeTicket, 'owner', techB), true);
+  assert.equal(canReassignOrEscalateTicket(activeTicket, 'admin', techB), true);
+  assert.equal(canReassignOrEscalateTicket(activeTicket, 'supervisor', techB), true);
+  assert.equal(canReassignOrEscalateTicket(activeTicket, 'technician', techA), true);
+  assert.equal(canReassignOrEscalateTicket(activeTicket, 'technician', techB), false);
+  assert.equal(canReassignOrEscalateTicket(readyTicket, 'admin', techB), true);
+  assert.equal(canReassignOrEscalateTicket(readyTicket, 'technician', techA), false);
+  assert.equal(canReassignOrEscalateTicket(resolvedTicket, 'owner', techB), false);
+});
+
+test('Scenario 1: Price adjustment blocks unilateral technician changes and applies new tier only with explicit client authorization', async () => {
+  const {
+    createPriceAdjustmentProposal,
+    applyClientPriceAdjustmentDecision,
+  } = await import('./ticketLogic');
+
+  // Rejects short justification or non-upgrade tier
+  const shortJust = createPriceAdjustmentProposal({
+    currentTier: 'Express $15',
+    proposedTier: 'Optimización $29',
+    justification: 'Muy corto',
+    proposedBy: 'Ing. Carlos Ruiz',
+  });
+  assert.equal(shortJust.ok, false);
+
+  const sameTier = createPriceAdjustmentProposal({
+    currentTier: 'Avanzado $39',
+    proposedTier: 'Optimización $29',
+    justification: 'Diagnóstico completo detectó corrupción de sectores de arranque.',
+    proposedBy: 'Ing. Carlos Ruiz',
+  });
+  assert.equal(sameTier.ok, false);
+
+  // Valid proposal keeps original tier untouched (status = pending)
+  const proposed = createPriceAdjustmentProposal({
+    currentTier: 'Express $15',
+    proposedTier: 'Avanzado $39',
+    justification: 'Se detectó pantallazo azul BSOD recurrente por corrupción de kernel y requiere reparación avanzada.',
+    proposedBy: 'Ing. Carlos Ruiz',
+    nowIso: '2026-11-28T10:00:00.000Z',
+  });
+  assert.equal(proposed.ok, true);
+  if (!proposed.ok) return;
+  assert.equal(proposed.proposal.status, 'pending');
+  assert.equal(proposed.proposal.current_price_usd, 15);
+  assert.equal(proposed.proposal.proposed_price_usd, 39);
+
+  const baseTicket = {
+    service_tier: 'Express $15' as const,
+    price_adjustment_proposal: proposed.proposal,
+  };
+
+  // Unilateral attempt without client authorization MUST be blocked
+  const unilateral = applyClientPriceAdjustmentDecision(baseTicket, 'approve', false);
+  assert.equal(unilateral.ok, false);
+
+  // Explicit client rejection preserves original tier
+  const rejected = applyClientPriceAdjustmentDecision(baseTicket, 'reject', true);
+  assert.equal(rejected.ok, true);
+  if (rejected.ok) {
+    assert.equal(rejected.service_tier, 'Express $15');
+    assert.equal(rejected.price_adjustment_proposal.status, 'rejected');
+  }
+
+  // Explicit client approval updates tier to Avanzado $39
+  const approved = applyClientPriceAdjustmentDecision(baseTicket, 'approve', true);
+  assert.equal(approved.ok, true);
+  if (approved.ok) {
+    assert.equal(approved.service_tier, 'Avanzado $39');
+    assert.equal(approved.price_adjustment_proposal.status, 'approved');
+  }
+});
+
+test('Scenario 5: Hardware fault protocol produces closed_hardware_fault, $0 auto-void, and official workshop report', async () => {
+  const { buildHardwareFaultClosure } = await import('./ticketLogic');
+
+  const shortDiag = buildHardwareFaultClosure(
+    {
+      ticket_code: 'RS-HW01',
+      client_name: 'Ana Torres',
+      os_type: 'Windows',
+      service_tier: 'Optimización $29',
+    },
+    {
+      component: 'SSD',
+      diagnosis: 'Dañado',
+      technicianName: 'Ing. Carlos Ruiz',
+    }
+  );
+  assert.equal(shortDiag.ok, false);
+
+  const closure = buildHardwareFaultClosure(
+    {
+      ticket_code: 'RS-HW01',
+      client_name: 'Ana Torres',
+      os_type: 'Windows',
+      service_tier: 'Optimización $29',
+    },
+    {
+      component: 'Unidad SSD NVMe principal',
+      diagnosis:
+        'Lecturas SMART críticas (98% sectores reasignados) y fallos I/O físicos irreversibles por software.',
+      workshopRecommendation: 'Reemplazar unidad NVMe M.2 y clonar partición en banco técnico.',
+      technicianName: 'Ing. Carlos Ruiz',
+      nowIso: '2026-11-28T12:00:00.000Z',
+    }
+  );
+  assert.equal(closure.ok, true);
+  if (closure.ok) {
+    assert.equal(closure.status, 'closed_hardware_fault');
+    assert.equal(closure.payment_status, 'voided');
+    assert.equal(closure.resolution_outcome, 'hardware_fault');
+    assert.equal(closure.payoutAmountUsd, 0);
+    assert.match(closure.report.report_text, /INFORME OFICIAL DE DIAGNÓSTICO DE HARDWARE/i);
+    assert.match(closure.report.report_text, /\$0/);
+    assert.match(closure.report.report_text, /Unidad SSD NVMe principal/);
+  }
+});
+
+test('Scenario 6 & 9: Mandatory 4-point checklist, standardized report with SLA/duration, and 24h connection pause freeze', async () => {
+  const {
+    MANDATORY_CLOSURE_CHECKLIST_ITEMS,
+    isClosureChecklistComplete,
+    buildStandardizedTechnicalReport,
+    buildConnectionPausePatch,
+  } = await import('./ticketLogic');
+
+  assert.equal(MANDATORY_CLOSURE_CHECKLIST_ITEMS.length, 4);
+  assert.equal(
+    isClosureChecklistComplete({
+      backup_precaution: true,
+      root_cause_identified: true,
+      actions_executed: true,
+      client_functional_validation: false,
+    }),
+    false
+  );
+  assert.equal(
+    isClosureChecklistComplete({
+      backup_precaution: true,
+      root_cause_identified: true,
+      actions_executed: true,
+      client_functional_validation: true,
+    }),
+    true
+  );
+
+  const report = buildStandardizedTechnicalReport({
+    ticket: {
+      ticket_code: 'RS-SLA1',
+      os_type: 'Windows',
+      service_tier: 'Optimización $29',
+      problem_description: 'Windows lento al iniciar sesión.',
+      created_at: '2026-11-28T10:00:00.000Z',
+      claimed_at: '2026-11-28T10:08:00.000Z',
+    },
+    rootCause: 'Servicio de indexación corrupto y 14 apps de inicio.',
+    actionsTaken: 'Se depuró arranque, se ejecutó DISM/SFC y se optimizó almacenamiento.',
+    nowIso: '2026-11-28T10:33:00.000Z',
+  });
+  assert.match(report, /Tiempo de respuesta SLA:\s*8 min/i);
+  assert.match(report, /Duración de sesión:\s*25 min/i);
+  assert.match(report, /Causa raíz:/i);
+  assert.match(report, /Acciones realizadas:/i);
+  assert.match(report, /Recomendaciones preventivas:/i);
+
+  const pausePatch = buildConnectionPausePatch({
+    nowIso: '2026-11-28T10:00:00.000Z',
+  });
+  assert.equal(pausePatch.status, 'paused_connection_lost');
+  assert.equal(pausePatch.paused_at, '2026-11-28T10:00:00.000Z');
+  assert.equal(pausePatch.reconnect_expires_at, '2026-11-29T10:00:00.000Z');
+  assert.equal(pausePatch.auto_capture_at, null);
+});
+
+test('Reconnection Protocol: in_progress -> reconnecting_standby -> paused_disconnected, idempotency, and <=5m / >5m resume', async () => {
+  const {
+    buildPartialClosurePatch,
+    buildRecoveryRoomUrl,
+    buildStandbyTransitionPatch,
+    evaluateHeartbeatRecovery,
+    evaluateRecoveryEmailTransition,
+    evaluateRecoveryResume,
+    formatCountdownMmSs,
+    isRecoveryWindowExpired,
+    isStandbyExpired,
+  } = await import('./reconnectionLogic');
+  const {
+    ACTIVE_STANDBY_SECONDS,
+    ENABLE_AUTO_RECOVERY_EMAIL,
+    RECOVERY_WINDOW_HOURS,
+  } = await import('../config/features');
+
+  assert.equal(ENABLE_AUTO_RECOVERY_EMAIL, true);
+  assert.equal(ACTIVE_STANDBY_SECONDS, 300);
+  assert.equal(RECOVERY_WINDOW_HOURS, 24);
+
+  const baseTicket = {
+    ticket_code: 'RS-8841',
+    status: 'in_progress' as const,
+    category: 'Problemas de Wi-Fi o red',
+    os_type: 'Windows',
+    service_tier: 'Express $15',
+    rustdesk_id: '482910334',
+    ai_diagnosis_summary: 'Adaptador Wi-Fi con pérdida de paquetes en router.',
+    reconnection_attempts: 0,
+    recovery_email_sent_at: null as string | null,
+    recovery_token: '11111111-2222-4333-8444-555555555555',
+  };
+
+  // 1. Transición in_progress -> reconnecting_standby (ventana 5 min + 24h + snapshot)
+  const standbyPatch = buildStandbyTransitionPatch(baseTicket, {
+    nowIso: '2026-11-28T12:00:00.000Z',
+    messageCount: 6,
+    lastMessagePreview: 'Reiniciando el servicio WLAN AutoConfig...',
+  });
+  assert.equal(standbyPatch.status, 'reconnecting_standby');
+  assert.equal(standbyPatch.disconnected_at, '2026-11-28T12:00:00.000Z');
+  assert.equal(standbyPatch.reconnection_deadline_at, '2026-11-28T12:05:00.000Z');
+  assert.equal(standbyPatch.reconnect_expires_at, '2026-11-29T12:00:00.000Z');
+  assert.equal(standbyPatch.auto_capture_at, null);
+  assert.equal(standbyPatch.diagnostic_snapshot.message_count, 6);
+  assert.equal(standbyPatch.diagnostic_snapshot.rustdesk_id, '482910334');
+
+  const standbyTicket = { ...baseTicket, ...standbyPatch };
+  assert.equal(
+    formatCountdownMmSs(standbyTicket.reconnection_deadline_at, Date.parse('2026-11-28T12:02:15.000Z')).label,
+    '02:45'
+  );
+  assert.equal(isStandbyExpired(standbyTicket, Date.parse('2026-11-28T12:04:59.000Z')), false);
+  assert.equal(isStandbyExpired(standbyTicket, Date.parse('2026-11-28T12:05:01.000Z')), true);
+
+  // 2. Reconexión por heartbeat dentro del límite de 5 minutos (<= 5 min)
+  const quickResume = evaluateHeartbeatRecovery(standbyTicket, {
+    nowIso: '2026-11-28T12:03:20.000Z',
+  });
+  assert.equal(quickResume.resumed, true);
+  if (quickResume.resumed) {
+    assert.equal(quickResume.patch.status, 'in_progress');
+    assert.equal(quickResume.patch.reconnection_attempts, 1);
+    assert.equal(quickResume.patch.disconnected_at, null);
+    assert.equal(quickResume.patch.reconnection_deadline_at, null);
+  }
+
+  // 3. Heartbeat fuera del límite (> 5 min) no auto-reanuda por standby sino marca expirado
+  const lateHeartbeat = evaluateHeartbeatRecovery(standbyTicket, {
+    nowIso: '2026-11-28T12:06:00.000Z',
+  });
+  assert.equal(lateHeartbeat.resumed, false);
+  if (!lateHeartbeat.resumed) {
+    assert.equal(lateHeartbeat.expired, true);
+  }
+
+  // 4. Envío de correo de recuperación estrictamente idempotente
+  const firstEmail = evaluateRecoveryEmailTransition(standbyTicket, {
+    nowIso: '2026-11-28T12:05:05.000Z',
+  });
+  assert.equal(firstEmail.alreadySent, false);
+  assert.equal(firstEmail.shouldSend, true);
+  if (firstEmail.shouldSend) {
+    assert.equal(firstEmail.patch.status, 'paused_disconnected');
+    assert.equal(firstEmail.patch.recovery_email_sent_at, '2026-11-28T12:05:05.000Z');
+    assert.equal(firstEmail.patch.auto_capture_at, null);
+
+    const pausedTicket = { ...standbyTicket, ...firstEmail.patch };
+    const duplicateEmail = evaluateRecoveryEmailTransition(pausedTicket, {
+      nowIso: '2026-11-28T12:08:00.000Z',
+    });
+    assert.equal(duplicateEmail.alreadySent, true);
+    assert.equal(duplicateEmail.shouldSend, false);
+
+    // 5. Reanudación fuera del límite de 5 minutos usando recovery_token válido (dentro de 24h)
+    const recoveryUrl = buildRecoveryRoomUrl(
+      'https://remotesupport365.com',
+      pausedTicket.ticket_code,
+      pausedTicket.recovery_token
+    );
+    assert.equal(
+      recoveryUrl,
+      'https://remotesupport365.com/sesion/RS-8841?recovery_token=11111111-2222-4333-8444-555555555555'
+    );
+
+    const invalidTokenRes = evaluateRecoveryResume(pausedTicket, {
+      tokenMatches: false,
+      nowIso: '2026-11-28T13:00:00.000Z',
+    });
+    assert.equal(invalidTokenRes.ok, false);
+    if (!invalidTokenRes.ok) assert.equal(invalidTokenRes.reason, 'invalid_token');
+
+    const validResume = evaluateRecoveryResume(pausedTicket, {
+      tokenMatches: true,
+      nowIso: '2026-11-28T13:00:00.000Z',
+    });
+    assert.equal(validResume.ok, true);
+    if (validResume.ok) {
+      assert.equal(validResume.patch.status, 'in_progress');
+      assert.equal(validResume.patch.reconnection_attempts, 1);
+      assert.equal(validResume.priorityReturnUntil, '2026-11-28T13:03:00.000Z');
+      assert.equal(
+        validResume.diagnosticSnapshot.priority_return_until,
+        '2026-11-28T13:03:00.000Z'
+      );
+    }
+
+    // 6. Ventana de 24h superada -> rechazo de resume y cierre parcial ($0)
+    const expiredResume = evaluateRecoveryResume(pausedTicket, {
+      tokenMatches: true,
+      nowIso: '2026-11-29T12:01:00.000Z',
+    });
+    assert.equal(expiredResume.ok, false);
+    if (!expiredResume.ok) assert.equal(expiredResume.reason, 'expired');
+
+    assert.equal(
+      isRecoveryWindowExpired(pausedTicket, Date.parse('2026-11-29T12:01:00.000Z')),
+      true
+    );
+    const partialClosure = buildPartialClosurePatch(pausedTicket, {
+      nowIso: '2026-11-29T12:01:00.000Z',
+    });
+    assert.equal(partialClosure.status, 'closed_partial');
+    assert.equal(partialClosure.payment_status, 'voided');
+    assert.equal(partialClosure.auto_capture_at, null);
+    assert.match(partialClosure.resolution_notes, /INFORME PARCIAL DE CIERRE/i);
+  }
+});
+
+test('Fase 0: evaluateCaptureEligibility, resolveExplicitTicketSelection, and closure button parity', async () => {
+  const {
+    AUTO_CAPTURE_WINDOW_HOURS,
+    PREAUTH_WINDOW_HOURS_BY_GATEWAY,
+    evaluateCaptureEligibility,
+    getClosureActionButtonClasses,
+    resolveExplicitTicketSelection,
+  } = await import('./ticketLogic');
+
+  assert.ok(
+    AUTO_CAPTURE_WINDOW_HOURS < PREAUTH_WINDOW_HOURS_BY_GATEWAY.paypal &&
+      AUTO_CAPTURE_WINDOW_HOURS < PREAUTH_WINDOW_HOURS_BY_GATEWAY.stripe,
+    'Auto-capture window N must remain strictly shorter than shortest gateway pre-auth window'
+  );
+
+  const nowMs = Date.parse('2026-11-29T12:00:00.000Z');
+  const authorizedAt = '2026-11-28T12:00:00.000Z';
+  const autoCaptureFuture = '2026-11-30T12:00:00.000Z';
+
+  // Pending / un-authorized blocked
+  const pendingRes = evaluateCaptureEligibility({
+    ticket: { status: 'pending_client_confirmation', payment_status: 'pending' },
+    actor: 'client',
+    parsedRating: 5,
+    authoritativeAmountUsd: 29,
+    nowMs,
+  });
+  assert.equal(pendingRes.eligible, false);
+
+  // Authorized but not pending confirmation blocked
+  const inProgressRes = evaluateCaptureEligibility({
+    ticket: { status: 'in_progress', payment_status: 'authorized', authorized_at: authorizedAt },
+    actor: 'client',
+    parsedRating: 5,
+    authoritativeAmountUsd: 29,
+    nowMs,
+  });
+  assert.equal(inProgressRes.eligible, false);
+
+  // Expired PayPal pre-auth (>72h) blocked
+  const expiredPaypal = evaluateCaptureEligibility({
+    ticket: {
+      status: 'pending_client_confirmation',
+      payment_status: 'authorized',
+      payment_gateway: 'paypal',
+      authorized_at: '2026-11-26T10:00:00.000Z',
+    },
+    actor: 'client',
+    parsedRating: 5,
+    authoritativeAmountUsd: 29,
+    nowMs,
+  });
+  assert.equal(expiredPaypal.eligible, false);
+
+  // Admin cannot auto-capture before 48h window without client confirmation
+  const earlyAdmin = evaluateCaptureEligibility({
+    ticket: {
+      status: 'pending_client_confirmation',
+      payment_status: 'authorized',
+      payment_gateway: 'stripe',
+      authorized_at: authorizedAt,
+      auto_capture_at: autoCaptureFuture,
+    },
+    actor: 'admin',
+    parsedRating: null,
+    authoritativeAmountUsd: 29,
+    nowMs,
+  });
+  assert.equal(earlyAdmin.eligible, false);
+
+  // Client with valid rating 1..5 inside active window passes with authoritative price
+  const validClient = evaluateCaptureEligibility({
+    ticket: {
+      status: 'pending_client_confirmation',
+      payment_status: 'authorized',
+      payment_gateway: 'paypal',
+      authorized_at: authorizedAt,
+      auto_capture_at: autoCaptureFuture,
+    },
+    actor: 'client',
+    parsedRating: 5,
+    authoritativeAmountUsd: 29,
+    nowMs,
+  });
+  assert.equal(validClient.eligible, true);
+  if (validClient.eligible) assert.equal(validClient.amountUsd, 29);
+
+  // Strict explicit ticket selection without silent tickets[0] fallback
+  const pool = [
+    { id: 't-1', ticket_code: 'RS-1001', organization_id: 'org-1' },
+    { id: 't-2', ticket_code: 'RS-1002', organization_id: 'org-1' },
+  ];
+  assert.equal(resolveExplicitTicketSelection(pool, null, 'org-1'), null);
+  assert.equal(resolveExplicitTicketSelection(pool, 'RS-9999', 'org-1'), null);
+  assert.equal(resolveExplicitTicketSelection(pool, 'rs-1002', 'org-1'), 't-2');
+  assert.equal(resolveExplicitTicketSelection(pool, 't-1', 'org-1'), 't-1');
+
+  // Closure Sí / No buttons share identical sizing, padding, rounding, font weight and shadow classes
+  const confirmCls = getClosureActionButtonClasses('confirm').split(/\s+/);
+  const persistCls = getClosureActionButtonClasses('persist').split(/\s+/);
+  for (const structuralClass of [
+    'w-full',
+    'min-h-[44px]',
+    'px-4',
+    'py-2.5',
+    'rounded-xl',
+    'text-xs',
+    'sm:text-sm',
+    'font-bold',
+    'shadow-sm',
+  ]) {
+    assert.ok(confirmCls.includes(structuralClass), `confirm missing ${structuralClass}`);
+    assert.ok(persistCls.includes(structuralClass), `persist missing ${structuralClass}`);
+  }
+});

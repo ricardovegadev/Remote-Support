@@ -69,7 +69,7 @@ export function Footer({
             </a>
             {FEATURE_FLAGS.ENABLE_TECHNICIAN_RECRUITMENT && onOpenTechnicianApply && (
               <a
-                href="/postular"
+                href="/red-especialistas"
                 onClick={(e) => {
                   e.preventDefault();
                   onOpenTechnicianApply();

@@ -55,3 +55,17 @@
 - **Prohibido:** Cobrar en captura inmediata servicios puntuales sin doble confirmación, calcular comisiones técnicas sobre el monto bruto antes de comisiones de pasarela, o mezclar pasivos de técnicos con margen operativo en reportes de tesorería.
 - **Justificación:** Cumple al 100 % la promesa comercial *"Si no te lo resolvemos, no pagas"*, elimina pérdidas por comisiones no reembolsables de pasarela ante anulaciones (`void`), asegura la calidad del servicio mediante evaluación real 1–5★ y blinda la contabilidad financiera del marketplace.
 
+---
+
+## ADR-07 · Panel Ejecutivo Aislado (`/admin`), Comisiones Diferenciadas por Rol, Analítica GDPR y Telemetría en Vivo
+- **Estado:** Aceptado e Inmutable
+- **Decisión:**
+  1. **Ruta aislada con carga diferida (`React.lazy()`):** Todo el módulo ejecutivo (`/admin`) se empaqueta en un chunk separado (`AdminPanelView`) sin incrementar el bundle principal (`< 500 kB`).
+  2. **Guardia RBAC estricta fail-closed:** Tanto en frontend (`canAccessAdminPanel` en `src/utils/adminLogic.ts`) como en backend (`requireOperatorAuth` + `requireAdminOrOwnerRole` en `GET /api/admin/telemetry`) y base de datos (`public.is_org_admin(organization_id)` en RLS), el acceso está restringido exclusivamente a miembros activos con rol `'owner'` o `'admin'`. Los roles `'technician'`, `'supervisor'`, `'client'`, suspendidos o anónimos nunca reciben renderizado de módulos financieros ni telemetría.
+  3. **Catálogo de Planes y Matriz de Comisiones sobre Neto (`service_plans`, `commission_rules`):** Tarifas vigentes ($15 / $29 / $39, Pyme $39 / $79, SaaS $29 / $49 / $79 y add-ons) y reglas de comisión diferenciadas por `member_type` (`internal`, `freelancer`, `network`) + volumen mensual calculadas estrictamente sobre ingreso neto post-pasarela con exactitud al centavo.
+  4. **Analítica de Interacción condicionada a GDPR (`behavioral_events`):** `trackBehaviorEvent` exige consentimiento analítico explícito (`hasAnalyticsConsent()` sobre `rs365_cookie_consent`); en ausencia de consentimiento, bloquea toda captura.
+  5. **Telemetría en Vivo Protegida (`GET /api/admin/telemetry`):** Expone métricas reales de Node.js OS (`cpuCores`, `loadAvg`, `rssMb`, `heapUsedMb`, `uptime`), buffer circular de latencia/errores HTTP y ping con conteos exactos a Supabase, protegido por Bearer token y RBAC Owner/Admin.
+- **Prohibido:** Renderizar datos financieros o telemetría a usuarios no autenticados o sin rol `owner`/`admin`, registrar eventos de interacción sin consentimiento GDPR o importar el módulo `/admin` de forma síncrona en el chunk principal.
+- **Justificación:** Aísla la gobernanza ejecutiva y financiera del flujo operativo diario (`/dashboard`), mantiene el rendimiento del portal público y garantiza cumplimiento legal, contable y de seguridad en producción.
+
+

@@ -1,0 +1,11 @@
+User-agent: *
+Allow: /
+Allow: /red-especialistas
+
+Disallow: /admin
+Disallow: /dashboard
+Disallow: /sesion/
+Disallow: /registro-tecnico
+Disallow: /api/
+
+Sitemap: https://remotesupport365.com/sitemap.xml

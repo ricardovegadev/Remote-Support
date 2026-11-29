@@ -33,12 +33,15 @@ import {
 } from 'lucide-react';
 import { getConfiguredTierPriceUsd } from '../config/businessConfig';
 import { FEATURE_FLAGS } from '../config/features';
+import { useCurrency } from '../context/CurrencyContext';
 import { useBusinessConfig } from '../hooks/useBusinessConfig';
+import { useScrollReveal } from '../hooks/useScrollReveal';
 import type { IssueCategory, ServiceTier } from '../types/support';
 import {
   CATEGORY_OPTIONS,
   isValidEmail,
 } from '../utils/ticketLogic';
+import { CountrySelector } from './CountrySelector';
 import {
   CardNetworkBadges,
   GooglePayLogo,
@@ -181,6 +184,11 @@ export function LandingSections({
   onOpenTechnicianApply,
 }: LandingSectionsProps) {
   const businessConfig = useBusinessConfig();
+  const {
+    currencyCode,
+    countryName,
+    formatPrice,
+  } = useCurrency();
   const [pricingAudience, setPricingAudience] = useState<'clients' | 'saas'>('clients');
   const [serviceFilter, setServiceFilter] = useState<
     'all' | 'popular' | 'office' | 'performance' | 'network'
@@ -192,6 +200,10 @@ export function LandingSections({
   const [selectedSaasPlan, setSelectedSaasPlan] = useState('Growth Helpdesk ($49/mes)');
   const [leadError, setLeadError] = useState<string | null>(null);
   const [leadSubmitted, setLeadSubmitted] = useState(false);
+
+  const trustReveal = useScrollReveal<HTMLDivElement>();
+  const pricingTiersReveal = useScrollReveal<HTMLDivElement>();
+  const pymePlansReveal = useScrollReveal<HTMLDivElement>();
 
   const expressPriceUsd =
     businessConfig.serviceTiers[0]?.priceUsd ??
@@ -261,152 +273,152 @@ export function LandingSections({
         className="scroll-mt-20 py-14 sm:py-20 bg-white border-b border-slate-200/80"
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <ScrollReveal direction="scale">
-            <div className="bg-[#F2FBF7] border border-emerald-200/70 rounded-3xl p-8 sm:p-12 lg:p-14 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-              {/* Left: Soft Emerald Shield Geometric Illustration */}
-              <div className="lg:col-span-5 flex items-center justify-center">
-                <div className="relative w-56 h-56 sm:w-64 sm:h-64 flex items-center justify-center">
-                  {/* Concentric subtle orbital rings */}
+          <div
+            ref={trustReveal.ref}
+            className={`reveal-up ${trustReveal.isVisible ? 'is-visible' : ''} bg-[#F2FBF7] border border-emerald-200/70 rounded-3xl p-8 sm:p-12 lg:p-14 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center`}
+          >
+            {/* Left: Soft Emerald Shield Geometric Illustration */}
+            <div className="lg:col-span-5 flex items-center justify-center">
+              <div className="relative w-56 h-56 sm:w-64 sm:h-64 flex items-center justify-center">
+                {/* Concentric subtle orbital rings (static on mobile/touch for 60 fps) */}
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 260 260"
+                  className="absolute inset-0 w-full h-full text-emerald-500/20"
+                  fill="none"
+                >
+                  <g className="animate-orb-orbit" style={{ animationDuration: '28s' }}>
+                    <ellipse
+                      cx="130"
+                      cy="130"
+                      rx="112"
+                      ry="86"
+                      transform="rotate(-24 130 130)"
+                      stroke="currentColor"
+                      strokeWidth="1.25"
+                    />
+                  </g>
+                  <g
+                    className="animate-orb-orbit-reverse"
+                    style={{ animationDuration: '36s' }}
+                  >
+                    <ellipse
+                      cx="130"
+                      cy="130"
+                      rx="102"
+                      ry="114"
+                      transform="rotate(18 130 130)"
+                      stroke="currentColor"
+                      strokeWidth="1.25"
+                    />
+                  </g>
+                </svg>
+
+                {/* Central Emerald Shield */}
+                <div className="relative z-10 w-28 h-32 sm:w-32 sm:h-36 flex items-center justify-center">
                   <svg
                     aria-hidden="true"
-                    viewBox="0 0 260 260"
-                    className="absolute inset-0 w-full h-full text-emerald-500/20"
+                    viewBox="0 0 120 136"
+                    className="w-full h-full drop-shadow-lg"
                     fill="none"
                   >
-                    <g className="animate-orb-orbit" style={{ animationDuration: '28s' }}>
-                      <ellipse
-                        cx="130"
-                        cy="130"
-                        rx="112"
-                        ry="86"
-                        transform="rotate(-24 130 130)"
-                        stroke="currentColor"
-                        strokeWidth="1.25"
-                      />
-                    </g>
-                    <g
-                      className="animate-orb-orbit-reverse"
-                      style={{ animationDuration: '36s' }}
-                    >
-                      <ellipse
-                        cx="130"
-                        cy="130"
-                        rx="102"
-                        ry="114"
-                        transform="rotate(18 130 130)"
-                        stroke="currentColor"
-                        strokeWidth="1.25"
-                      />
-                    </g>
-                  </svg>
-
-                  {/* Central Emerald Shield */}
-                  <div className="relative z-10 w-28 h-32 sm:w-32 sm:h-36 flex items-center justify-center animate-float-gentle">
-                    <svg
-                      aria-hidden="true"
-                      viewBox="0 0 120 136"
-                      className="w-full h-full drop-shadow-lg"
-                      fill="none"
-                    >
-                      <path
-                        d="M60 6L110 24V64C110 96.5 88.8 119.8 60 130C31.2 119.8 10 96.5 10 64V24L60 6Z"
-                        fill="#10B981"
-                      />
-                      <path
-                        d="M60 6L110 24V64C110 96.5 88.8 119.8 60 130V6Z"
-                        fill="#059669"
-                        fillOpacity="0.35"
-                      />
-                      <path
-                        d="M44 68L55.5 79.5L78 55"
-                        stroke="#FFFFFF"
-                        strokeWidth="6"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  </div>
-
-                  {/* Floating Mini Padlock Badge */}
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-8 right-6 w-10 h-10 rounded-xl bg-white border border-emerald-200/80 shadow-md shadow-emerald-900/5 text-emerald-700 flex items-center justify-center animate-float-gentle"
-                    style={{ animationDelay: '-2s' }}
-                  >
-                    <Lock className="w-4 h-4" />
-                  </span>
-
-                  {/* Subtle Emerald Sparkle Accent */}
-                  <Sparkles
-                    aria-hidden="true"
-                    className="absolute bottom-9 left-8 w-5 h-5 text-emerald-600/70"
-                  />
-                </div>
-              </div>
-
-              {/* Right: Human Control & Privacy Guarantees */}
-              <div className="lg:col-span-7 space-y-5">
-                <p className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-800">
-                  <Sparkles className="w-3.5 h-3.5 text-[#10B981] shrink-0" aria-hidden="true" />
-                  <span>Confianza desde el primer paso</span>
-                </p>
-
-                <h2
-                  id="trust-human-heading"
-                  className="text-3xl sm:text-4xl lg:text-[42px] font-bold tracking-tight leading-[1.1]"
-                >
-                  <span className="block text-[#0B192C]">Tu equipo.</span>
-                  <span className="block text-[#047857]">Tus decisiones.</span>
-                </h2>
-
-                <p className="text-base text-slate-700 leading-relaxed max-w-xl">
-                  La IA te explica qué va a comprobar antes de guiarte. No controla tu
-                  dispositivo ni ejecuta cambios por su cuenta.
-                </p>
-
-                <ul className="space-y-3 pt-1">
-                  {[
-                    'No compartas contraseñas, códigos MFA ni claves de recuperación',
-                    'Puedes parar la guía y pedir un especialista cuando quieras',
-                    'Si escalas, revisas el resumen y el precio antes de aceptar',
-                  ].map((item) => (
-                    <li
-                      key={item}
-                      className="flex items-start gap-3 text-sm text-slate-700"
-                    >
-                      <CheckCircle2
-                        className="w-5 h-5 text-[#10B981] shrink-0 mt-0.5"
-                        aria-hidden="true"
-                      />
-                      <span className="leading-relaxed">{item}</span>
-                    </li>
-                  ))}
-                </ul>
-
-                <div className="pt-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (onStartDiagnostic) {
-                        onStartDiagnostic();
-                      } else if (typeof document !== 'undefined') {
-                        document
-                          .getElementById('diagnostico')
-                          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                      }
-                    }}
-                    className="group inline-flex items-center gap-1.5 text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded"
-                  >
-                    <span>Empezar con tranquilidad</span>
-                    <ArrowRight
-                      className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-0.5"
-                      aria-hidden="true"
+                    <path
+                      d="M60 6L110 24V64C110 96.5 88.8 119.8 60 130C31.2 119.8 10 96.5 10 64V24L60 6Z"
+                      fill="#10B981"
                     />
-                  </button>
+                    <path
+                      d="M60 6L110 24V64C110 96.5 88.8 119.8 60 130V6Z"
+                      fill="#059669"
+                      fillOpacity="0.35"
+                    />
+                    <path
+                      d="M44 68L55.5 79.5L78 55"
+                      stroke="#FFFFFF"
+                      strokeWidth="6"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
                 </div>
+
+                {/* Mini Padlock Badge */}
+                <span
+                  aria-hidden="true"
+                  className="absolute top-8 right-6 w-10 h-10 rounded-xl bg-white border border-emerald-200/80 shadow-md shadow-emerald-900/5 text-emerald-700 flex items-center justify-center"
+                >
+                  <Lock className="w-4 h-4" />
+                </span>
+
+                {/* Subtle Emerald Sparkle Accent */}
+                <Sparkles
+                  aria-hidden="true"
+                  className="absolute bottom-9 left-8 w-5 h-5 text-emerald-600/70"
+                />
               </div>
             </div>
-          </ScrollReveal>
+
+            {/* Right: Human Control & Privacy Guarantees */}
+            <div className="lg:col-span-7 space-y-5">
+              <p className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-800">
+                <Sparkles className="w-3.5 h-3.5 text-[#10B981] shrink-0" aria-hidden="true" />
+                <span>Confianza desde el primer paso</span>
+              </p>
+
+              <h2
+                id="trust-human-heading"
+                className="text-3xl sm:text-4xl lg:text-[42px] font-bold tracking-tight leading-[1.1]"
+              >
+                <span className="block text-[#0B192C]">Tu equipo.</span>
+                <span className="block text-[#047857]">Tus decisiones.</span>
+              </h2>
+
+              <p className="text-base text-slate-700 leading-relaxed max-w-xl">
+                La IA te explica qué va a comprobar antes de guiarte. No controla tu
+                dispositivo ni ejecuta cambios por su cuenta.
+              </p>
+
+              <ul className="space-y-3 pt-1">
+                {[
+                  'No compartas contraseñas, códigos MFA ni claves de recuperación',
+                  'Puedes parar la guía y pedir un especialista cuando quieras',
+                  'Si escalas, revisas el resumen y el precio antes de aceptar',
+                ].map((item, idx) => (
+                  <li
+                    key={item}
+                    className={`reveal-up ${trustReveal.isVisible ? 'is-visible' : ''} stagger-${Math.min(idx + 1, 4)} flex items-start gap-3 text-sm text-slate-700`}
+                  >
+                    <CheckCircle2
+                      className="w-5 h-5 text-[#10B981] shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                    <span className="leading-relaxed">{item}</span>
+                  </li>
+                ))}
+              </ul>
+
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onStartDiagnostic) {
+                      onStartDiagnostic();
+                    } else if (typeof document !== 'undefined') {
+                      document
+                        .getElementById('diagnostico')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }
+                  }}
+                  className="cta-arrow-shift inline-flex items-center gap-1.5 text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded"
+                >
+                  <span>Empezar con tranquilidad</span>
+                  <ArrowRight
+                    className="w-4 h-4 cta-arrow-icon"
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -436,8 +448,9 @@ export function LandingSections({
             <div className="relative grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8">
               {PROCESS_STEPS.map((step, index) => {
                 const StepIcon = step.icon;
+                const staggerLevel = (Math.min(index + 1, 4) as 1 | 2 | 3 | 4);
                 return (
-                  <ScrollReveal key={step.num} delayMs={index * 110} className="h-full">
+                  <ScrollReveal key={step.num} stagger={staggerLevel} className="h-full">
                     <div className="h-full relative rounded-2xl border border-slate-200/90 bg-[#F8FAFC]/70 p-6 space-y-3 hover:bg-white hover:shadow-md hover:border-blue-200 transition-all duration-200">
                       <div className="flex items-center justify-between gap-4">
                         <span className="relative z-10 w-12 h-12 rounded-xl bg-gradient-to-br from-[#0B1528] to-[#2563EB] text-white flex items-center justify-center shadow-md shadow-blue-950/15">
@@ -477,8 +490,9 @@ export function LandingSections({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
               {OPERATIONAL_PILLARS.map((pillar, index) => {
                 const PillarIcon = pillar.icon;
+                const staggerLevel = (Math.min(index + 1, 4) as 1 | 2 | 3 | 4);
                 return (
-                  <ScrollReveal key={pillar.title} delayMs={index * 65} className="h-full">
+                  <ScrollReveal key={pillar.title} stagger={staggerLevel} className="h-full">
                     <div className="h-full rounded-xl border border-slate-200/90 bg-[#F8FAFC] p-4 space-y-2.5 hover:bg-white hover:-translate-y-0.5 hover:shadow-sm transition-all duration-200">
                       <span
                         className={`w-9 h-9 rounded-lg border flex items-center justify-center ${pillar.iconBg}`}
@@ -574,7 +588,10 @@ export function LandingSections({
             })}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          <div
+            key={serviceFilter}
+            className="grid grid-cols-1 md:grid-cols-2 gap-5 wizard-stage-enter"
+          >
             {CATEGORY_OPTIONS.filter((service) => {
               if (serviceFilter === 'all') return true;
               if (serviceFilter === 'popular') {
@@ -614,10 +631,11 @@ export function LandingSections({
               const iconTone =
                 SERVICE_COLOR_MAP[service.id] ??
                 'bg-blue-50 text-[#2563EB] border border-blue-200/80';
+              const staggerLevel = ((index % 4) + 1) as 1 | 2 | 3 | 4;
               return (
                 <ScrollReveal
                   key={service.id}
-                  delayMs={(index % 2) * 70}
+                  stagger={staggerLevel}
                   className="h-full"
                 >
                   <button
@@ -625,7 +643,7 @@ export function LandingSections({
                     onClick={() =>
                       onSelectCategoryForWizard(service.id, service.suggestedTier)
                     }
-                    className="w-full h-full text-left bg-white border border-slate-200/90 hover:border-[#2563EB] hover:-translate-y-0.5 hover:shadow-lg hover:shadow-slate-900/5 rounded-2xl p-6 transition-all duration-200 ease-out-expo flex flex-col justify-between gap-4 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                    className="cta-arrow-shift w-full h-full text-left bg-white border border-slate-200/90 hover:border-[#2563EB] hover:-translate-y-0.5 active:scale-[0.99] hover:shadow-lg hover:shadow-slate-900/5 rounded-2xl p-6 transition-all duration-200 ease-out-expo flex flex-col justify-between gap-4 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
                   >
                     <div>
                       <div className="flex items-start justify-between gap-3 mb-3">
@@ -669,9 +687,9 @@ export function LandingSections({
                           </span>
                         ))}
                       </div>
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#2563EB] group-hover:translate-x-0.5 transition-transform ml-auto">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#2563EB] ml-auto">
                         <span>Resolver esto</span>
-                        <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                        <ArrowRight className="w-3.5 h-3.5 cta-arrow-icon" aria-hidden="true" />
                       </span>
                     </div>
                   </button>
@@ -681,7 +699,7 @@ export function LandingSections({
           </div>
 
           {/* Empathic Safety Net for Undecided Clients */}
-          <ScrollReveal delayMs={100}>
+          <ScrollReveal stagger={2}>
             <div className="mt-7 rounded-2xl bg-white border border-slate-200/90 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-2xs">
               <div className="space-y-1">
                 <p className="text-sm font-bold text-[#0B1528]">
@@ -695,10 +713,10 @@ export function LandingSections({
               <button
                 type="button"
                 onClick={() => onStartDiagnostic?.()}
-                className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs sm:text-sm font-semibold shadow-sm shadow-blue-600/20 active:scale-[0.99] transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#2563EB]"
+                className="cta-arrow-shift inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs sm:text-sm font-semibold shadow-sm shadow-blue-600/20 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#2563EB]"
               >
                 <span>Describir mi problema gratis</span>
-                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                <ArrowRight className="w-4 h-4 cta-arrow-icon" aria-hidden="true" />
               </button>
             </div>
           </ScrollReveal>
@@ -781,34 +799,48 @@ export function LandingSections({
                 FEATURE_FLAGS.ENABLE_SAAS_MULTITENANT ? 'pricing-tab-clients' : undefined
               }
               data-testid="plans-clients-panel"
-              className="space-y-10 animate-fade-up"
+              className="space-y-10 wizard-stage-enter"
             >
               {/* Row 1: One-Time Tiers ($15 / $29 / $39) */}
               <div>
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-6">
-                  <p className="text-xs font-semibold text-slate-700">
-                    Asistencia puntual bajo demanda (pago único por solicitud)
-                  </p>
-                  <p className="text-xs font-semibold text-emerald-700">
-                    Tarifas vigentes; consulta condiciones antes de pagar
-                  </p>
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-6">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-700">
+                      Asistencia puntual bajo demanda (pago único por solicitud)
+                    </p>
+                    <p className="text-xs font-medium text-emerald-700 mt-0.5">
+                      {currencyCode === 'USD'
+                        ? `Tarifas vigentes en USD (${countryName}) · consulta condiciones antes de pagar`
+                        : `Precios estimados en ${currencyCode} (${countryName}) · cobro oficial procesado en USD`}
+                    </p>
+                  </div>
+                  <CountrySelector
+                    variant="pricing"
+                    align="right"
+                    testId="pricing-country-selector"
+                  />
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch pt-2">
-                  {businessConfig.serviceTiers.map((tier) => {
+                <div
+                  ref={pricingTiersReveal.ref}
+                  className="grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch pt-2"
+                >
+                  {businessConfig.serviceTiers.map((tier, tierIdx) => {
                     const isFeatured = Boolean(tier.recommended);
                     const tierName = tier.id.split(' $')[0];
                     const isExpress = tier.id === 'Express $15';
+                    const localTierPrice = formatPrice(tier.priceUsd);
                     const TierIcon = isFeatured
                       ? Sparkles
                       : isExpress
                       ? Zap
                       : Shield;
+                    const staggerClass = `stagger-${Math.min(tierIdx + 1, 4)}`;
 
                     return (
                       <div
                         key={tier.id}
-                        className={`relative rounded-2xl p-6 flex flex-col justify-between gap-6 transition-all duration-200 hover:-translate-y-0.5 ${
+                        className={`reveal-up ${pricingTiersReveal.isVisible ? 'is-visible' : ''} ${staggerClass} relative rounded-2xl p-6 flex flex-col justify-between gap-6 transition-all duration-200 hover:-translate-y-0.5 ${
                           isFeatured
                             ? 'bg-white text-[#0B1528] border-2 border-[#2563EB] shadow-2xl shadow-blue-950/12'
                             : 'bg-white text-[#0B1528] border border-slate-200 shadow-sm hover:shadow-md hover:border-slate-300'
@@ -848,11 +880,16 @@ export function LandingSections({
 
                           <div className="mt-4 space-y-1">
                             <p className="font-display tabular-nums text-3xl font-bold tracking-tight text-[#0B1528]">
-                              ${tier.priceUsd} USD{' '}
+                              {localTierPrice.primary}{' '}
                               <span className="text-xs font-sans font-normal text-slate-600">
                                 / incidente
                               </span>
                             </p>
+                            {localTierPrice.usdReference && (
+                              <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                                {localTierPrice.usdReference} · tarifa oficial
+                              </p>
+                            )}
                           </div>
 
                           <p className="text-xs text-slate-600 mt-3 leading-relaxed">
@@ -875,7 +912,7 @@ export function LandingSections({
                         <button
                           type="button"
                           onClick={() => onSelectCategoryForWizard('Otro', tier.id)}
-                          className={`w-full inline-flex items-center justify-center gap-1.5 px-4 py-3 text-xs font-semibold rounded-xl transition-all whitespace-nowrap ${
+                          className={`cta-arrow-shift w-full inline-flex items-center justify-center gap-1.5 px-4 py-3 text-xs font-semibold rounded-xl active:scale-[0.98] transition-all whitespace-nowrap ${
                             isFeatured
                               ? 'bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#1D4ED8] hover:to-[#1E40AF] text-white shadow-md shadow-blue-600/20'
                               : isExpress
@@ -884,9 +921,9 @@ export function LandingSections({
                           }`}
                         >
                           <span>
-                            Solicitar {tierName} ${tier.priceUsd}
+                            Solicitar {tierName} {localTierPrice.compact}
                           </span>
-                          <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                          <ArrowRight className="w-3.5 h-3.5 cta-arrow-icon" aria-hidden="true" />
                         </button>
                       </div>
                     );
@@ -899,13 +936,18 @@ export function LandingSections({
                 <p className="text-xs font-semibold text-slate-600 mb-4">
                   Planes Pyme Mensuales (acceso desatendido y tiempos objetivo)
                 </p>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div
+                  ref={pymePlansReveal.ref}
+                  className="grid grid-cols-1 md:grid-cols-2 gap-6"
+                >
                   {businessConfig.pymePlans.map((plan, index) => {
                     const isPrimary = index === 1;
+                    const localPlanPrice = formatPrice(plan.priceUsd);
+                    const staggerClass = `stagger-${Math.min(index + 1, 4)}`;
                     return (
                       <div
                         key={plan.id}
-                        className={`rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-6 border transition-all duration-200 hover:-translate-y-0.5 ${
+                        className={`reveal-up ${pymePlansReveal.isVisible ? 'is-visible' : ''} ${staggerClass} rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-6 border transition-all duration-200 hover:-translate-y-0.5 ${
                           isPrimary
                             ? 'bg-[#0B1528] text-white border-[#0B1528] shadow-xl shadow-slate-900/15'
                             : 'bg-white text-[#0B1528] border-slate-200 shadow-sm hover:shadow-md'
@@ -927,9 +969,9 @@ export function LandingSections({
 
                           <h3 className="text-xl font-bold mt-3">{plan.name}</h3>
 
-                          <div className="mt-3 flex items-baseline gap-2.5">
+                          <div className="mt-3 space-y-1">
                             <p className="font-display tabular-nums text-3xl font-bold">
-                              ${plan.priceUsd} USD
+                              {localPlanPrice.primary}
                               <span
                                 className={`text-xs font-sans font-normal ${
                                   isPrimary ? 'text-slate-300' : 'text-slate-600'
@@ -939,6 +981,15 @@ export function LandingSections({
                                 / mes
                               </span>
                             </p>
+                            {localPlanPrice.usdReference && (
+                              <p
+                                className={`text-[11px] font-mono tabular-nums ${
+                                  isPrimary ? 'text-slate-300' : 'text-slate-500'
+                                }`}
+                              >
+                                {localPlanPrice.usdReference}/mes · facturación oficial USD
+                              </p>
+                            )}
                           </div>
 
                           <p
@@ -1041,13 +1092,13 @@ export function LandingSections({
                     className="flex flex-wrap items-center gap-2 shrink-0"
                     aria-label="Métodos de pago aceptados"
                   >
-                    <span className="h-7 px-2.5 rounded border border-slate-200 bg-white flex items-center justify-center shadow-xs">
+                    <span className="payment-brand-badge h-7 px-2.5 rounded border border-slate-200 bg-white flex items-center justify-center shadow-xs">
                       <GooglePayLogo variant="light" className="h-4" />
                     </span>
-                    <span className="h-7 px-2.5 rounded border border-slate-200 bg-[#FFC439] flex items-center justify-center shadow-xs">
+                    <span className="payment-brand-badge h-7 px-2.5 rounded border border-slate-200 bg-[#FFC439] flex items-center justify-center shadow-xs">
                       <PayPalLogo className="h-4" />
                     </span>
-                    <span className="h-7 px-2.5 rounded border border-slate-200 bg-white flex items-center justify-center shadow-xs">
+                    <span className="payment-brand-badge h-7 px-2.5 rounded border border-slate-200 bg-white flex items-center justify-center shadow-xs">
                       <StripeLogo variant="light" className="h-4" />
                     </span>
                     <CardNetworkBadges />
@@ -1084,9 +1135,13 @@ export function LandingSections({
                     </div>
                     <div>
                       <p className="tabular-nums font-bold text-emerald-700">
-                        ${expressPriceUsd} USD
+                        {formatPrice(expressPriceUsd).primary}
                       </p>
-                      <p className="text-slate-600 mt-0.5">Tarifa Express publicada</p>
+                      <p className="text-slate-600 mt-0.5">
+                        {formatPrice(expressPriceUsd).usdReference
+                          ? `Tarifa Express (${formatPrice(expressPriceUsd).usdReference})`
+                          : 'Tarifa Express publicada'}
+                      </p>
                     </div>
                     <div>
                       <p className="tabular-nums font-bold text-[#2563EB]">
@@ -1147,11 +1202,15 @@ export function LandingSections({
             /* SaaS Tab: $29 - $79/mes for IT Support Companies + Tenant Request Form */
             <div
               key="saas"
+              id="pricing-panel-saas"
+              role="tabpanel"
+              aria-labelledby="pricing-tab-saas"
               data-testid="plans-saas-panel"
-              className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start animate-fade-up"
+              className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start wizard-stage-enter"
             >
               <div className="lg:col-span-8 grid grid-cols-1 md:grid-cols-3 gap-5">
                 {businessConfig.saasPlans.map((plan) => {
+                  const localSaasPrice = formatPrice(plan.priceUsd);
                   return (
                     <div
                       key={plan.id}
@@ -1180,9 +1239,8 @@ export function LandingSections({
                         <h3 className="text-lg font-semibold mt-1">{plan.name}</h3>
 
                         <div className="mt-3 space-y-1">
-
                           <p className="font-display tabular-nums text-2xl font-bold">
-                            ${plan.priceUsd} USD{' '}
+                            {localSaasPrice.primary}{' '}
                             <span
                               className={`text-xs font-sans font-normal ${
                                 plan.highlighted ? 'text-slate-300' : 'text-slate-600'
@@ -1191,6 +1249,15 @@ export function LandingSections({
                               / mes
                             </span>
                           </p>
+                          {localSaasPrice.usdReference && (
+                            <p
+                              className={`text-[11px] font-mono tabular-nums ${
+                                plan.highlighted ? 'text-slate-300' : 'text-slate-500'
+                              }`}
+                            >
+                              {localSaasPrice.usdReference}/mes
+                            </p>
+                          )}
                         </div>
 
                         <p
@@ -1426,15 +1493,15 @@ export function LandingSections({
                   </div>
 
                   <div className="pt-1">
-                    <button
-                      type="button"
-                      data-testid="landing-tech-apply-cta"
-                      onClick={onOpenTechnicianApply}
-                      className="min-h-[44px] inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#10B981] hover:bg-emerald-400 text-[#0B1528] text-sm font-bold shadow-lg shadow-emerald-950/30 active:scale-[0.99] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0B1528]"
-                    >
-                      <span>Postular y calcular ganancia</span>
-                      <ArrowRight className="w-4 h-4" aria-hidden="true" />
-                    </button>
+                      <button
+                        type="button"
+                        data-testid="landing-tech-apply-cta"
+                        onClick={onOpenTechnicianApply}
+                        className="cta-arrow-shift min-h-[44px] inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#10B981] hover:bg-emerald-400 text-[#0B1528] text-sm font-bold shadow-lg shadow-emerald-950/30 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0B1528]"
+                      >
+                        <span>Ver beneficios y unirte</span>
+                        <ArrowRight className="w-4 h-4 cta-arrow-icon" aria-hidden="true" />
+                      </button>
                   </div>
                 </div>
 

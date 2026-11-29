@@ -46,9 +46,10 @@ Toda aplicación de la fábrica parte de esta base homogénea para maximizar reu
 1. **Identificadores UUID v4 RFC 4122:**
    - Todos los registros semilla, migraciones SQL, payloads y entidades persistidas deben usar **UUID v4 RFC 4122** válidos.
    - **Prohibido** usar IDs legibles en texto plano (`'org-1'`, `'user-demo'`, `'item-1'`) en datos semilla o tablas relacionales.
-2. **Aislamiento Multi-Tenant con RLS desde el Día 1:**
+2. **Aislamiento Multi-Tenant con RLS desde el Día 1 y Paridad SQL (`SI-04`):**
    - Toda tabla de negocio debe incluir `organization_id` (o el identificador de inquilino equivalente) y tener **Row Level Security (`ENABLE ROW LEVEL SECURITY`)** habilitado con políticas explícitas desde la primera migración.
    - Las operaciones críticas de asignación o cambio de estado deben ejecutarse mediante funciones RPC atómicas y controladas en PostgreSQL.
+   - **Paridad obligatoria de esquema (`SI-04`):** todo endurecimiento aplicado en `supabase/migrations/*` (por ejemplo, `REVOKE SELECT` + `GRANT SELECT (cols)` excluyendo tokens secretos como `client_session_token`, validaciones `+18` en SQL dentro de `handle_new_user()` o purga de credenciales temporales) debe replicarse de forma idempotente en el esquema maestro `supabase/schema.sql` en la misma iteración.
 3. **Tokens Criptográficos Seguros:**
    - Todo token de sesión, invitación o acceso privado debe generarse con **`crypto.getRandomValues`** (mínimo **32 bytes / 64 caracteres hexadecimales** en cliente/WebCrypto o `crypto.randomBytes(32)` en servidor).
    - **Estrictamente prohibido** usar `Math.random()`, `Date.now()` o generadores no criptográficos para tokens o secretos.

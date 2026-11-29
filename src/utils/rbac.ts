@@ -86,9 +86,9 @@ export const RBAC_PERMISSION_CATALOG: RbacPermissionMeta[] = [
   },
   {
     id: 'applications:review',
-    label: 'Aprobar / rechazar postulantes',
+    label: 'Aprobar / rechazar solicitudes de ingreso',
     domain: 'Workforce & IA',
-    description: 'Revisar evaluaciones de /postular y emitir invitaciones SMTP.',
+    description: 'Revisar evaluaciones y KYC de /red-especialistas y emitir invitaciones SMTP.',
   },
   {
     id: 'ai_workforce:view',

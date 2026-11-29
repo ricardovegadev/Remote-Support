@@ -1,6 +1,8 @@
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { AppErrorBoundary } from './components/AppErrorBoundary.tsx';
+import { CurrencyProvider } from './context/CurrencyContext.tsx';
+import { ThemeProvider } from './context/ThemeContext.tsx';
 import { initFrontendMonitoring } from './services/frontendMonitoring.ts';
 import './index.css';
 
@@ -12,7 +14,11 @@ const rootElement = document.getElementById('root');
 if (rootElement) {
   createRoot(rootElement).render(
     <AppErrorBoundary>
-      <App />
+      <ThemeProvider>
+        <CurrencyProvider>
+          <App />
+        </CurrencyProvider>
+      </ThemeProvider>
     </AppErrorBoundary>
   );
 

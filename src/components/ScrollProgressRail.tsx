@@ -1,0 +1,291 @@
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+
+interface RailSection {
+  id: string;
+  label: string;
+}
+
+const RAIL_SECTIONS: RailSection[] = [
+  { id: 'hero', label: 'Inicio' },
+  { id: 'diagnostico', label: 'Diagnóstico' },
+  { id: 'como-funciona', label: 'Cómo funciona' },
+  { id: 'servicios', label: 'Soluciones' },
+  { id: 'planes-empresas', label: 'Planes' },
+  { id: 'faq', label: 'FAQ' },
+];
+
+interface ScrollProgressRailProps {
+  containerRef: RefObject<HTMLDivElement | null>;
+}
+
+const DEFAULT_RATIOS = RAIL_SECTIONS.map((_, idx) =>
+  RAIL_SECTIONS.length > 1 ? idx / (RAIL_SECTIONS.length - 1) : 0
+);
+
+/**
+ * GPU-accelerated bidirectional vertical scroll progress rail for the public Client Portal landing page.
+ * Updates line scale (`scaleY`) and luminous tip position at 60 fps via passive scroll + requestAnimationFrame.
+ */
+export function ScrollProgressRail({ containerRef }: ScrollProgressRailProps) {
+  const desktopTrackRef = useRef<HTMLDivElement | null>(null);
+  const desktopFillRef = useRef<HTMLDivElement | null>(null);
+  const desktopTipRef = useRef<HTMLDivElement | null>(null);
+
+  const mobileTrackRef = useRef<HTMLDivElement | null>(null);
+  const mobileFillRef = useRef<HTMLDivElement | null>(null);
+  const mobileTipRef = useRef<HTMLDivElement | null>(null);
+
+  const sectionRatiosRef = useRef<number[]>(DEFAULT_RATIOS);
+  const [sectionRatios, setSectionRatios] = useState<number[]>(DEFAULT_RATIOS);
+  const [reachedCount, setReachedCount] = useState<number>(1);
+  const [activeIndex, setActiveIndex] = useState<number>(0);
+
+  const measureSectionRatios = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const container = containerRef.current;
+    if (!container) return;
+
+    const containerRect = container.getBoundingClientRect();
+    const containerTop = containerRect.top + window.scrollY;
+    const totalScrollable = Math.max(1, container.offsetHeight - window.innerHeight);
+
+    const nextRatios = RAIL_SECTIONS.map((sec, idx) => {
+      if (idx === 0) return 0;
+      const el = document.getElementById(sec.id);
+      if (!el) return DEFAULT_RATIOS[idx];
+      const elTop = el.getBoundingClientRect().top + window.scrollY;
+      // Offset slightly so the node activates cleanly when the section enters the upper viewport
+      const relativeOffset = Math.max(0, elTop - containerTop - window.innerHeight * 0.22);
+      const clamped = Math.min(0.98, Math.max(0.04, relativeOffset / totalScrollable));
+      return clamped;
+    });
+
+    // Enforce strictly ascending spacing so nodes never overlap visually
+    const normalized: number[] = [];
+    for (let i = 0; i < nextRatios.length; i += 1) {
+      if (i === 0) {
+        normalized.push(0);
+      } else {
+        const minPos = normalized[i - 1] + 0.08;
+        const maxPos = 1 - (nextRatios.length - 1 - i) * 0.06;
+        normalized.push(Math.min(maxPos, Math.max(minPos, nextRatios[i])));
+      }
+    }
+
+    sectionRatiosRef.current = normalized;
+    setSectionRatios((prev) =>
+      prev.length === normalized.length &&
+      prev.every((val, i) => Math.abs(val - normalized[i]) < 0.005)
+        ? prev
+        : normalized
+    );
+  }, [containerRef]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    let rafId: number | null = null;
+    let lastReached = -1;
+    let lastActive = -1;
+
+    const updateRail = () => {
+      rafId = null;
+      const container = containerRef.current;
+      let progress = 0;
+
+      if (container) {
+        const rect = container.getBoundingClientRect();
+        const totalScrollable = Math.max(1, container.offsetHeight - window.innerHeight);
+        const scrolled = Math.min(totalScrollable, Math.max(0, -rect.top));
+        progress = Math.min(1, Math.max(0, scrolled / totalScrollable));
+      } else {
+        const docScrollable = Math.max(
+          1,
+          document.documentElement.scrollHeight - window.innerHeight
+        );
+        progress = Math.min(1, Math.max(0, window.scrollY / docScrollable));
+      }
+
+      const scaleTransform = `scaleY(${progress.toFixed(4)})`;
+
+      if (desktopFillRef.current) {
+        desktopFillRef.current.style.transform = scaleTransform;
+      }
+      if (desktopTipRef.current && desktopTrackRef.current) {
+        const trackHeight = desktopTrackRef.current.clientHeight;
+        const tipY = progress * trackHeight;
+        desktopTipRef.current.style.transform = `translate3d(-50%, ${tipY.toFixed(1)}px, 0)`;
+        desktopTipRef.current.style.opacity = progress > 0.005 ? '1' : '0.85';
+      }
+
+      if (mobileFillRef.current) {
+        mobileFillRef.current.style.transform = scaleTransform;
+      }
+      if (mobileTipRef.current && mobileTrackRef.current) {
+        const trackHeight = mobileTrackRef.current.clientHeight;
+        const tipY = progress * trackHeight;
+        mobileTipRef.current.style.transform = `translate3d(-50%, ${tipY.toFixed(1)}px, 0)`;
+        mobileTipRef.current.style.opacity = progress > 0.005 ? '1' : '0.85';
+      }
+
+      const ratios = sectionRatiosRef.current;
+      let reached = 1;
+      let currentIdx = 0;
+      for (let i = 0; i < ratios.length; i += 1) {
+        if (progress >= ratios[i] - 0.015) {
+          reached = i + 1;
+          currentIdx = i;
+        }
+      }
+
+      if (reached !== lastReached) {
+        lastReached = reached;
+        setReachedCount(reached);
+      }
+      if (currentIdx !== lastActive) {
+        lastActive = currentIdx;
+        setActiveIndex(currentIdx);
+      }
+    };
+
+    const scheduleUpdate = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(updateRail);
+    };
+
+    const handleResize = () => {
+      measureSectionRatios();
+      scheduleUpdate();
+    };
+
+    measureSectionRatios();
+    updateRail();
+
+    window.addEventListener('scroll', scheduleUpdate, { passive: true });
+    window.addEventListener('resize', handleResize, { passive: true });
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && containerRef.current) {
+      resizeObserver = new ResizeObserver(() => {
+        measureSectionRatios();
+        scheduleUpdate();
+      });
+      resizeObserver.observe(containerRef.current);
+    }
+
+    return () => {
+      window.removeEventListener('scroll', scheduleUpdate);
+      window.removeEventListener('resize', handleResize);
+      resizeObserver?.disconnect();
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [containerRef, measureSectionRatios]);
+
+  const handleJumpToSection = (sectionId: string) => {
+    const target = document.getElementById(sectionId);
+    if (!target) return;
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({
+      behavior: prefersReduced ? 'auto' : 'smooth',
+      block: 'start',
+    });
+  };
+
+  return (
+    <>
+      {/* Desktop & Tablet (>= 768px): Discreet left vertical progress rail with interactive section nodes */}
+      <nav
+        data-testid="scroll-progress-rail"
+        aria-label="Progreso de lectura y navegación por secciones"
+        className="hidden md:flex fixed left-1.5 lg:left-3 xl:left-5 top-28 bottom-20 z-30 w-4 lg:w-5 flex-col items-center pointer-events-none select-none"
+      >
+        <div
+          ref={desktopTrackRef}
+          className="relative w-[2px] h-full rounded-full bg-slate-300/80 dark:bg-[#243B63]"
+        >
+          {/* Active Bidirectional Gradient Fill */}
+          <div
+            ref={desktopFillRef}
+            data-testid="scroll-progress-fill"
+            aria-hidden="true"
+            className="absolute inset-0 w-[2px] rounded-full bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#10B981] origin-top will-change-transform"
+            style={{ transform: 'scaleY(0)' }}
+          />
+
+          {/* Glowing 8px Luminous Tip Dot */}
+          <div
+            ref={desktopTipRef}
+            data-testid="scroll-progress-tip"
+            aria-hidden="true"
+            className="absolute top-0 left-1/2 -mt-1 w-2 h-2 rounded-full bg-[#10B981] ring-2 ring-white dark:ring-[#060D1A] scroll-rail-tip-pulse will-change-transform"
+            style={{ transform: 'translate3d(-50%, 0px, 0)' }}
+          />
+
+          {/* Interactive Section Nodes aligned along the rail */}
+          {RAIL_SECTIONS.map((section, idx) => {
+            const topPercent = `${(sectionRatios[idx] * 100).toFixed(2)}%`;
+            const isReached = idx < reachedCount;
+            const isCurrent = idx === activeIndex;
+
+            return (
+              <button
+                key={section.id}
+                type="button"
+                data-testid={`scroll-rail-node-${section.id}`}
+                data-reached={isReached ? 'true' : 'false'}
+                data-active={isCurrent ? 'true' : 'false'}
+                onClick={() => handleJumpToSection(section.id)}
+                aria-label={`Ir a ${section.label}`}
+                aria-current={isCurrent ? 'location' : undefined}
+                style={{ top: topPercent }}
+                className="group pointer-events-auto absolute left-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-6 rounded-full flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] cursor-pointer"
+              >
+                <span
+                  className={`block rounded-full transition-all duration-200 ${
+                    isCurrent
+                      ? 'w-2.5 h-2.5 bg-[#2563EB] dark:bg-[#3B82F6] ring-4 ring-blue-100 dark:ring-[#2563EB]/30 shadow-xs'
+                      : isReached
+                      ? 'w-2 h-2 bg-[#10B981] ring-2 ring-white dark:ring-[#060D1A]'
+                      : 'w-2 h-2 bg-slate-300 dark:bg-[#334E7A] ring-2 ring-white dark:ring-[#060D1A] group-hover:bg-[#2563EB]/70'
+                  }`}
+                />
+
+                {/* Hover / Focus Tooltip Label */}
+                <span className="pointer-events-none absolute left-full ml-2.5 px-2.5 py-1 rounded-lg bg-[#0B1528] dark:bg-[#132544] dark:border dark:border-[#2C4775] text-white text-[11px] font-semibold tracking-wide whitespace-nowrap opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 group-focus-visible:opacity-100 group-focus-visible:translate-x-0 transition-all duration-150 shadow-md">
+                  {section.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Mobile (< 768px): Ultra-thin vertical rail tucked along left-1.5 with zero text nodes & 0px overflow */}
+      <div
+        data-testid="scroll-progress-rail-mobile"
+        aria-hidden="true"
+        className="md:hidden fixed left-1.5 top-24 bottom-16 z-30 w-[2px] pointer-events-none select-none"
+      >
+        <div
+          ref={mobileTrackRef}
+          className="relative w-[2px] h-full rounded-full bg-slate-200/90 dark:bg-[#243B63]"
+        >
+          <div
+            ref={mobileFillRef}
+            className="absolute inset-0 w-[2px] rounded-full bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#10B981] origin-top will-change-transform"
+            style={{ transform: 'scaleY(0)' }}
+          />
+          <div
+            ref={mobileTipRef}
+            className="absolute top-0 left-1/2 -mt-1 w-2 h-2 rounded-full bg-[#10B981] ring-1 ring-white dark:ring-[#060D1A] scroll-rail-tip-pulse will-change-transform"
+            style={{ transform: 'translate3d(-50%, 0px, 0)' }}
+          />
+        </div>
+      </div>
+    </>
+  );
+}

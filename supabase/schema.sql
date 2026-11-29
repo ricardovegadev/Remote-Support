@@ -174,10 +174,17 @@ create table if not exists public.tickets (
   client_confirmed_at timestamptz,
   client_rating integer check (client_rating between 1 and 5),
   client_feedback text,
+  dispute_reason text,
+  disputed_at timestamptz,
   resolution_outcome text check (resolution_outcome in ('resolved', 'software_unresolved', 'hardware_fault', 'client_absent')),
   stripe_subscription_id text,
+  price_adjustment_proposal jsonb,
+  hardware_diagnosis_report jsonb,
+  paused_at timestamptz,
+  reconnect_expires_at timestamptz,
+  pause_reason text,
   status text not null default 'waiting_payment'
-    check (status in ('waiting_payment', 'ready_to_connect', 'in_progress', 'pending_client_confirmation', 'resolved', 'refunded')),
+    check (status in ('waiting_payment', 'ready_to_connect', 'in_progress', 'paused_connection_lost', 'pending_client_confirmation', 'resolved', 'closed_hardware_fault', 'refunded')),
   assigned_to uuid references auth.users(id) on delete set null,
   assigned_technician_id uuid references auth.users(id) on delete set null,
   assigned_technician_name text,
@@ -268,7 +275,16 @@ begin
   alter table public.tickets add column if not exists client_confirmed_at timestamptz;
   alter table public.tickets add column if not exists client_rating integer;
   alter table public.tickets add column if not exists client_feedback text;
+  alter table public.tickets add column if not exists dispute_reason text;
+  alter table public.tickets add column if not exists disputed_at timestamptz;
   alter table public.tickets add column if not exists resolution_outcome text;
+  alter table public.tickets add column if not exists client_nda_version text;
+  alter table public.tickets add column if not exists client_nda_accepted_at timestamptz;
+  alter table public.tickets add column if not exists price_adjustment_proposal jsonb;
+  alter table public.tickets add column if not exists hardware_diagnosis_report jsonb;
+  alter table public.tickets add column if not exists paused_at timestamptz;
+  alter table public.tickets add column if not exists reconnect_expires_at timestamptz;
+  alter table public.tickets add column if not exists pause_reason text;
 
   alter table public.tickets drop constraint if exists tickets_payment_status_check;
   alter table public.tickets
@@ -278,7 +294,7 @@ begin
   alter table public.tickets drop constraint if exists tickets_status_check;
   alter table public.tickets
     add constraint tickets_status_check
-    check (status in ('waiting_payment', 'ready_to_connect', 'in_progress', 'pending_client_confirmation', 'resolved', 'refunded'));
+    check (status in ('waiting_payment', 'ready_to_connect', 'in_progress', 'paused_connection_lost', 'pending_client_confirmation', 'resolved', 'closed_hardware_fault', 'refunded'));
 
   alter table public.tickets drop constraint if exists tickets_client_rating_check;
   alter table public.tickets
@@ -573,6 +589,7 @@ begin
     claimed_at = now()
   where id = p_ticket_id
     and assigned_to is null
+    and anonymized_at is null
     and payment_status in ('authorized', 'paid')
     and status in ('waiting_payment', 'ready_to_connect')
     and exists (
@@ -594,7 +611,7 @@ begin
 
   return jsonb_build_object(
     'claimed', true,
-    'ticket', to_jsonb(v_ticket)
+    'ticket', to_jsonb(v_ticket) - 'client_session_token'
   );
 end;
 $$;
@@ -717,14 +734,15 @@ declare
   v_assigned_to uuid;
   v_payment_status text;
   v_current_status text;
+  v_agent_type text;
   v_reviewer_name text;
 begin
   if v_uid is null or p_status is null or p_status not in ('in_progress', 'pending_client_confirmation', 'resolved', 'refunded') then
     return false;
   end if;
 
-  select organization_id, assigned_to, payment_status, status
-    into v_org_id, v_assigned_to, v_payment_status, v_current_status
+  select organization_id, assigned_to, payment_status, status, agent_type
+    into v_org_id, v_assigned_to, v_payment_status, v_current_status, v_agent_type
   from public.tickets
   where id = p_ticket_id
   for update;
@@ -783,6 +801,10 @@ begin
       human_reviewed_by = case
         when p_status in ('pending_client_confirmation', 'resolved') then coalesce(human_reviewed_by, nullif(trim(v_reviewer_name), ''), 'Especialista')
         else human_reviewed_by
+      end,
+      rustdesk_id = case
+        when p_status = 'resolved' and v_agent_type = 'temporary' then null
+        else rustdesk_id
       end
   where id = p_ticket_id;
 
@@ -801,7 +823,27 @@ language plpgsql
 security definer
 set search_path = pg_catalog, public
 as $$
+declare
+  v_birth_date date;
+  v_is_adult boolean := false;
+  v_terms_at timestamptz;
 begin
+  begin
+    v_birth_date := nullif(trim(new.raw_user_meta_data ->> 'birth_date'), '')::date;
+  exception when others then
+    v_birth_date := null;
+  end;
+
+  if v_birth_date is not null then
+    v_is_adult := (v_birth_date <= (current_date - interval '18 years')::date);
+  end if;
+
+  begin
+    v_terms_at := nullif(trim(new.raw_user_meta_data ->> 'terms_accepted_at'), '')::timestamptz;
+  exception when others then
+    v_terms_at := null;
+  end;
+
   insert into public.profiles (
     id,
     full_name,
@@ -815,13 +857,13 @@ begin
   )
   values (
     new.id,
-    coalesce(new.raw_user_meta_data ->> 'full_name', split_part(new.email, '@', 1)),
+    coalesce(nullif(trim(new.raw_user_meta_data ->> 'full_name'), ''), split_part(new.email, '@', 1)),
     new.email,
     'client', -- authorization roles are assigned by trusted operators only
-    nullif(new.raw_user_meta_data ->> 'birth_date', '')::date,
-    coalesce((new.raw_user_meta_data ->> 'is_adult_verified')::boolean, false),
-    nullif(new.raw_user_meta_data ->> 'terms_accepted_at', '')::timestamptz,
-    nullif(new.raw_user_meta_data ->> 'terms_version', ''),
+    v_birth_date,
+    v_is_adult,
+    coalesce(v_terms_at, now()),
+    coalesce(nullif(trim(new.raw_user_meta_data ->> 'terms_version'), ''), 'v1.0-2026'),
     coalesce((new.raw_user_meta_data ->> 'marketing_opt_in')::boolean, false)
   )
   on conflict (id) do nothing;
@@ -833,30 +875,6 @@ drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
-
-create or replace function public.is_org_member(p_org_id uuid)
-returns boolean
-language sql
-stable
-security definer
-set search_path = pg_catalog, public
-as $$
-  select exists (
-    select 1
-    from public.organization_members om
-    where om.organization_id = p_org_id
-      and om.user_id = auth.uid()
-      and om.status = 'active'
-  ) or exists (
-    select 1
-    from public.profiles p
-    where p.id = auth.uid()
-      and p.role = 'admin'
-  );
-$$;
-
-revoke all on function public.is_org_member(uuid) from public, anon;
-grant execute on function public.is_org_member(uuid) to authenticated;
 
 create or replace function public.request_header(header_name text)
 returns text
@@ -954,22 +972,6 @@ grant update (full_name, specialty, birth_date, terms_accepted_at, terms_version
 drop policy if exists "org_members_org_scoped" on public.organization_members;
 drop policy if exists "org_members_select_scoped" on public.organization_members;
 drop policy if exists "org_members_manage_admins" on public.organization_members;
-create or replace function public.is_org_admin(p_org_id uuid)
-returns boolean language sql stable security definer set search_path = pg_catalog, public
-as $$
-  select auth.uid() is not null and exists (
-    select 1 from public.organization_members om
-    where om.organization_id = p_org_id
-      and om.user_id = auth.uid()
-      and om.status = 'active'
-      and om.role in ('owner', 'admin')
-  ) or exists (
-    select 1 from public.profiles p
-    where p.id = auth.uid() and p.role = 'admin'
-  );
-$$;
-revoke all on function public.is_org_admin(uuid) from public, anon;
-grant execute on function public.is_org_admin(uuid) to authenticated;
 drop policy if exists "orgs_update_members" on public.organizations;
 drop policy if exists "orgs_update_admins" on public.organizations;
 create policy "orgs_update_admins" on public.organizations
@@ -1042,7 +1044,7 @@ create policy "tickets_update_client_room" on public.tickets
   with check (
     public.is_client_room_authorized(ticket_code, client_session_token)
     and payment_status in ('pending', 'authorized', 'paid')
-    and status in ('waiting_payment', 'ready_to_connect', 'in_progress', 'pending_client_confirmation')
+    and status in ('waiting_payment', 'ready_to_connect', 'in_progress', 'paused_connection_lost', 'pending_client_confirmation')
   );
 
 drop policy if exists "tickets_client_room_privacy_update" on public.tickets;
@@ -1064,7 +1066,67 @@ grant insert (
   service_tier, priority, problem_description, ai_diagnosis, ai_diagnosis_summary,
   client_session_token, created_at
 ) on public.tickets to authenticated;
-grant select on public.tickets to anon, authenticated;
+revoke select on public.tickets from authenticated;
+grant select on public.tickets to anon;
+grant select (
+  id,
+  ticket_code,
+  organization_id,
+  organization_name,
+  category,
+  os_type,
+  service_tier,
+  billing_mode,
+  priority,
+  problem_description,
+  ai_diagnosis_summary,
+  ai_diagnosis,
+  human_reviewed_at,
+  human_reviewed_by,
+  client_name,
+  client_email,
+  client_birth_date,
+  is_adult_verified,
+  terms_accepted_at,
+  terms_version,
+  marketing_opt_in,
+  subscription_status,
+  anonymized_at,
+  rustdesk_id,
+  agent_type,
+  agent_downloaded,
+  consent_accepted,
+  consent_accepted_at,
+  client_nda_version,
+  client_nda_accepted_at,
+  payment_status,
+  payment_gateway,
+  payment_authorization_id,
+  payment_reference,
+  paid_at,
+  auto_capture_at,
+  client_confirmed_at,
+  client_rating,
+  client_feedback,
+  dispute_reason,
+  disputed_at,
+  resolution_outcome,
+  stripe_subscription_id,
+  status,
+  assigned_to,
+  assigned_technician_id,
+  assigned_technician_name,
+  assigned_technician_specialty,
+  resolution_notes,
+  price_adjustment_proposal,
+  hardware_diagnosis_report,
+  paused_at,
+  reconnect_expires_at,
+  pause_reason,
+  claimed_at,
+  resolved_at,
+  created_at
+) on public.tickets to authenticated;
 grant update (
   rustdesk_id, agent_type, consent_accepted, consent_accepted_at,
   agent_downloaded, client_name, client_email, client_birth_date,
@@ -1348,16 +1410,24 @@ begin
 end $$;
 
 -- ----------------------------------------------------------------------------
--- 15. Postulaciones y Onboarding de Técnicos (Fase 2 — Red de Técnicos)
+-- 15. Solicitudes de Ingreso e Incorporación Técnica (Red de Especialistas + KYC)
 -- ----------------------------------------------------------------------------
 create table if not exists public.technician_applications (
   id uuid primary key default gen_random_uuid(),
   organization_id uuid not null references public.organizations(id) on delete cascade default '00000000-0000-4000-8000-000000000001',
   full_name text not null,
   email text not null,
+  phone text not null default '',
   country text not null,
+  timezone text not null default 'America/Guayaquil',
   birth_date date not null,
   is_adult_verified boolean not null default true,
+  document_type text not null default 'cedula_dni' check (document_type in ('cedula_dni', 'passport')),
+  document_number text not null default '',
+  id_document_ref jsonb,
+  kyc_selfie_ref jsonb,
+  certification_files jsonb not null default '[]'::jsonb,
+  languages text[] not null default '{ES}',
   modality text not null check (modality in ('half_time', 'full_time')),
   specialties text[] not null default '{}',
   certifications text not null default '',
@@ -1382,6 +1452,17 @@ create table if not exists public.technician_applications (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+-- Idempotent KYC & identity column upgrades for existing deployments
+alter table public.technician_applications
+  add column if not exists phone text not null default '',
+  add column if not exists timezone text not null default 'America/Guayaquil',
+  add column if not exists document_type text not null default 'cedula_dni',
+  add column if not exists document_number text not null default '',
+  add column if not exists id_document_ref jsonb,
+  add column if not exists kyc_selfie_ref jsonb,
+  add column if not exists certification_files jsonb not null default '[]'::jsonb,
+  add column if not exists languages text[] not null default '{ES}';
 
 create index if not exists idx_tech_apps_org_status_created
   on public.technician_applications (organization_id, status, created_at desc);
@@ -1408,6 +1489,31 @@ create policy "Org admins can view technician applications"
   for select
   to authenticated
   using (public.is_org_admin(organization_id));
+
+-- Private Storage bucket for encrypted specialist KYC documents (max 4 MB)
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'kyc-documents',
+  'kyc-documents',
+  false,
+  4194304,
+  array['application/pdf', 'image/jpeg', 'image/png']
+)
+on conflict (id) do update
+set
+  public = false,
+  file_size_limit = 4194304,
+  allowed_mime_types = array['application/pdf', 'image/jpeg', 'image/png'];
+
+drop policy if exists "Org admins can read private KYC documents" on storage.objects;
+create policy "Org admins can read private KYC documents"
+  on storage.objects
+  for select
+  to authenticated
+  using (
+    bucket_id = 'kyc-documents'
+    and public.is_org_admin('00000000-0000-4000-8000-000000000001')
+  );
 
 -- ----------------------------------------------------------------------------
 -- 16. Ledger Financiero (payments) y Liquidaciones de Técnicos (technician_payouts)
@@ -1528,5 +1634,411 @@ begin
     check (assigned_role in ('technician', 'admin', 'supervisor'));
 end $$;
 
+-- ----------------------------------------------------------------------------
+-- 18. Panel Ejecutivo Aislado (/admin): service_plans, commission_rules y behavioral_events
+-- ----------------------------------------------------------------------------
+create table if not exists public.service_plans (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade default '00000000-0000-4000-8000-000000000001',
+  slug text not null,
+  name text not null,
+  plan_group text not null default 'one_time'
+    check (plan_group in ('one_time', 'pyme_monthly', 'saas_monthly', 'addon')),
+  regular_price_usd numeric(10, 2) not null default 0 check (regular_price_usd >= 0),
+  promo_price_usd numeric(10, 2) not null default 0 check (promo_price_usd >= 0),
+  sla_minutes integer not null default 30 check (sla_minutes > 0),
+  tier_min_volume integer not null default 1 check (tier_min_volume >= 0),
+  tier_max_volume integer check (tier_max_volume is null or tier_max_volume >= tier_min_volume),
+  features jsonb not null default '[]'::jsonb,
+  is_featured boolean not null default false,
+  is_active boolean not null default true,
+  updated_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  unique (organization_id, slug)
+);
+
+create index if not exists idx_service_plans_org_group
+  on public.service_plans (organization_id, plan_group, is_active);
+
+alter table public.service_plans enable row level security;
+revoke all on public.service_plans from public, anon, authenticated;
+grant select on public.service_plans to anon, authenticated;
+grant insert, update, delete on public.service_plans to authenticated;
+
+drop policy if exists "service_plans_public_select_active" on public.service_plans;
+create policy "service_plans_public_select_active"
+  on public.service_plans
+  for select
+  to anon, authenticated
+  using (is_active = true or public.is_org_admin(organization_id));
+
+drop policy if exists "service_plans_manage_admins" on public.service_plans;
+create policy "service_plans_manage_admins"
+  on public.service_plans
+  for all
+  to authenticated
+  using (public.is_org_admin(organization_id))
+  with check (public.is_org_admin(organization_id));
+
+create table if not exists public.commission_rules (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade default '00000000-0000-4000-8000-000000000001',
+  member_type text not null default 'freelancer'
+    check (member_type in ('internal', 'freelancer', 'network')),
+  tier_label text not null,
+  min_monthly_tickets integer not null default 0 check (min_monthly_tickets >= 0),
+  max_monthly_tickets integer check (max_monthly_tickets is null or max_monthly_tickets >= min_monthly_tickets),
+  commission_percent numeric(5, 2) not null default 65 check (commission_percent >= 0 and commission_percent <= 95),
+  min_rating_required numeric(3, 2) not null default 4.0 check (min_rating_required >= 1.0 and min_rating_required <= 5.0),
+  warranty_hold_hours integer not null default 48 check (warranty_hold_hours >= 0),
+  is_active boolean not null default true,
+  updated_at timestamptz not null default now(),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_commission_rules_org_type
+  on public.commission_rules (organization_id, member_type, min_monthly_tickets);
+
+alter table public.commission_rules enable row level security;
+revoke all on public.commission_rules from public, anon, authenticated;
+grant select, insert, update, delete on public.commission_rules to authenticated;
+
+drop policy if exists "commission_rules_select_members" on public.commission_rules;
+create policy "commission_rules_select_members"
+  on public.commission_rules
+  for select
+  to authenticated
+  using (public.is_org_member(organization_id));
+
+drop policy if exists "commission_rules_manage_admins" on public.commission_rules;
+create policy "commission_rules_manage_admins"
+  on public.commission_rules
+  for all
+  to authenticated
+  using (public.is_org_admin(organization_id))
+  with check (public.is_org_admin(organization_id));
+
+create table if not exists public.behavioral_events (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade default '00000000-0000-4000-8000-000000000001',
+  session_id text not null,
+  route text not null default '/',
+  event_type text not null,
+  element_id text not null,
+  element_label text not null default '',
+  device_type text not null default 'desktop'
+    check (device_type in ('desktop', 'tablet', 'mobile')),
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_behavioral_events_org_created
+  on public.behavioral_events (organization_id, created_at desc);
+
+create index if not exists idx_behavioral_events_type
+  on public.behavioral_events (organization_id, event_type, device_type);
+
+alter table public.behavioral_events enable row level security;
+revoke all on public.behavioral_events from public, anon, authenticated;
+grant insert (id, organization_id, session_id, route, event_type, element_id, element_label, device_type, metadata)
+  on public.behavioral_events to anon, authenticated;
+grant select, delete on public.behavioral_events to authenticated;
+
+drop policy if exists "behavioral_events_public_insert" on public.behavioral_events;
+create policy "behavioral_events_public_insert"
+  on public.behavioral_events
+  for insert
+  to anon, authenticated
+  with check (
+    organization_id = '00000000-0000-4000-8000-000000000001'
+    and char_length(session_id) between 3 and 120
+    and char_length(element_id) between 1 and 120
+  );
+
+drop policy if exists "behavioral_events_select_admins" on public.behavioral_events;
+create policy "behavioral_events_select_admins"
+  on public.behavioral_events
+  for select
+  to authenticated
+  using (public.is_org_admin(organization_id));
+
+drop policy if exists "behavioral_events_delete_admins" on public.behavioral_events;
+create policy "behavioral_events_delete_admins"
+  on public.behavioral_events
+  for delete
+  to authenticated
+  using (public.is_org_admin(organization_id));
+
+-- ----------------------------------------------------------------------------
+-- RPC controlada: Reasignación / Escalamiento seguro sin doble cobro ni duplicar pagos
+-- ----------------------------------------------------------------------------
+create or replace function public.admin_reassign_ticket(
+  p_ticket_id uuid,
+  p_next_tech_id uuid default null
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_uid uuid;
+  v_org_id uuid;
+  v_assigned_to uuid;
+  v_assigned_tech_id uuid;
+  v_is_manager boolean := false;
+  v_next_name text;
+  v_next_specialty text;
+begin
+  v_uid := auth.uid();
+  if v_uid is null then
+    return false;
+  end if;
+
+  select organization_id, assigned_to, assigned_technician_id
+  into v_org_id, v_assigned_to, v_assigned_tech_id
+  from public.tickets
+  where id = p_ticket_id
+  for update;
+
+  if not found or v_org_id is null then
+    return false;
+  end if;
+
+  select exists (
+    select 1 from public.organization_members om
+    where om.organization_id = v_org_id
+      and om.user_id = v_uid
+      and om.status = 'active'
+      and om.role in ('owner', 'admin', 'supervisor')
+  ) or public.is_org_admin(v_org_id)
+  into v_is_manager;
+
+  if not v_is_manager and v_uid is distinct from v_assigned_to and v_uid is distinct from v_assigned_tech_id then
+    return false;
+  end if;
+
+  if p_next_tech_id is null then
+    update public.tickets
+    set assigned_to = null,
+        assigned_technician_id = null,
+        assigned_technician_name = null,
+        assigned_technician_specialty = null,
+        status = case when payment_status in ('authorized', 'paid') then 'ready_to_connect' else 'waiting_payment' end,
+        claimed_at = null
+    where id = p_ticket_id
+      and status not in ('resolved', 'refunded');
+    return found;
+  end if;
+
+  if not exists (
+    select 1 from public.organization_members om
+    where om.organization_id = v_org_id
+      and om.user_id = p_next_tech_id
+      and om.status = 'active'
+      and om.role in ('owner', 'admin', 'supervisor', 'technician')
+  ) then
+    return false;
+  end if;
+
+  select
+    coalesce(tp.full_name, p.full_name, 'Especialista Asignado'),
+    coalesce(nullif(array_to_string(tp.specialties, ' · '), ''), p.specialty, 'Especialista Verificado')
+  into v_next_name, v_next_specialty
+  from public.profiles p
+  left join public.technician_profiles tp on tp.user_id = p.id
+  where p.id = p_next_tech_id;
+
+  update public.tickets
+  set assigned_to = p_next_tech_id,
+      assigned_technician_id = p_next_tech_id,
+      assigned_technician_name = coalesce(v_next_name, 'Especialista Asignado'),
+      assigned_technician_specialty = coalesce(v_next_specialty, 'Especialista Verificado'),
+      status = 'in_progress',
+      claimed_at = now()
+  where id = p_ticket_id
+    and payment_status in ('authorized', 'paid')
+    and status not in ('resolved', 'refunded');
+
+  return found;
+end;
+$$;
+
+revoke all on function public.admin_reassign_ticket(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.admin_reassign_ticket(uuid, uuid) to authenticated;
+
+-- ----------------------------------------------------------------------------
+-- 19. Bloque B: Evaluación Cliente ↔ IA, Filtro Anti-Desintermediación, Sanciones y KYC Completo
+-- ----------------------------------------------------------------------------
+alter table public.technician_applications
+  add column if not exists answers jsonb not null default '{}'::jsonb,
+  add column if not exists approved_specialties text[] not null default '{}',
+  add column if not exists kyc_human_verified boolean not null default false;
+
+alter table public.organization_members
+  add column if not exists sanction_level text not null default 'none',
+  add column if not exists sanction_reason text,
+  add column if not exists sanctioned_at timestamptz;
+
+do $$
+begin
+  alter table public.organization_members
+    drop constraint if exists organization_members_sanction_level_check;
+  alter table public.organization_members
+    add constraint organization_members_sanction_level_check
+    check (sanction_level in ('none', 'warning', 'offers_suspended', 'banned'));
+end $$;
+
+create table if not exists public.ai_interactions (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade default '00000000-0000-4000-8000-000000000001',
+  session_id text not null,
+  category text not null default 'Diagnóstico general',
+  os_type text not null default 'Windows',
+  feedback text not null check (feedback in ('helpful', 'needs_specialist', 'self_solved')),
+  resolved_without_ticket boolean not null default false,
+  escalated_to_specialist boolean not null default false,
+  source text not null default 'gemini' check (source in ('gemini', 'fallback')),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_ai_interactions_org_created
+  on public.ai_interactions (organization_id, created_at desc);
+
+alter table public.ai_interactions enable row level security;
+revoke all on public.ai_interactions from public, anon, authenticated;
+grant insert (id, organization_id, session_id, category, os_type, feedback, resolved_without_ticket, escalated_to_specialist, source)
+  on public.ai_interactions to anon, authenticated;
+grant select on public.ai_interactions to authenticated;
+
+drop policy if exists "ai_interactions_public_insert" on public.ai_interactions;
+create policy "ai_interactions_public_insert"
+  on public.ai_interactions
+  for insert
+  to anon, authenticated
+  with check (
+    organization_id = '00000000-0000-4000-8000-000000000001'
+    and char_length(session_id) between 3 and 120
+  );
+
+drop policy if exists "ai_interactions_select_admins" on public.ai_interactions;
+create policy "ai_interactions_select_admins"
+  on public.ai_interactions
+  for select
+  to authenticated
+  using (public.is_org_admin(organization_id));
+
+create table if not exists public.policy_infractions (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade default '00000000-0000-4000-8000-000000000001',
+  ticket_id uuid references public.tickets(id) on delete set null,
+  ticket_code text not null,
+  sender_role text not null check (sender_role in ('client', 'technician', 'system')),
+  sender_id uuid,
+  sender_label text not null default 'Participante',
+  infraction_type text not null check (
+    infraction_type in ('phone_number', 'personal_email', 'external_payment_link', 'password_request')
+  ),
+  redacted_excerpt text not null,
+  status text not null default 'open' check (status in ('open', 'reviewed', 'dismissed')),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_policy_infractions_org_created
+  on public.policy_infractions (organization_id, created_at desc);
+
+create index if not exists idx_policy_infractions_sender
+  on public.policy_infractions (sender_id, status)
+  where sender_id is not null;
+
+alter table public.policy_infractions enable row level security;
+revoke all on public.policy_infractions from public, anon, authenticated;
+grant select, update on public.policy_infractions to authenticated;
+
+drop policy if exists "policy_infractions_select_admins" on public.policy_infractions;
+create policy "policy_infractions_select_admins"
+  on public.policy_infractions
+  for select
+  to authenticated
+  using (public.is_org_admin(organization_id));
+
+drop policy if exists "policy_infractions_update_admins" on public.policy_infractions;
+create policy "policy_infractions_update_admins"
+  on public.policy_infractions
+  for update
+  to authenticated
+  using (public.is_org_admin(organization_id))
+  with check (public.is_org_admin(organization_id));
+
+-- ============================================================================
+-- Protocolo de Reconexión y Recuperación Automática por Correo (Idempotente)
+-- ============================================================================
+do $$
+begin
+  alter table public.tickets add column if not exists disconnected_at timestamptz;
+  alter table public.tickets add column if not exists reconnection_deadline_at timestamptz;
+  alter table public.tickets add column if not exists recovery_email_sent_at timestamptz;
+  alter table public.tickets add column if not exists recovery_token uuid default gen_random_uuid();
+  alter table public.tickets add column if not exists reconnection_attempts integer not null default 0;
+  alter table public.tickets add column if not exists diagnostic_snapshot jsonb not null default '{}'::jsonb;
+
+  update public.tickets
+    set recovery_token = gen_random_uuid()
+    where recovery_token is null;
+
+  alter table public.tickets drop constraint if exists tickets_status_check;
+  alter table public.tickets
+    add constraint tickets_status_check
+    check (status in (
+      'waiting_payment',
+      'ready_to_connect',
+      'in_progress',
+      'reconnecting_standby',
+      'paused_disconnected',
+      'paused_connection_lost',
+      'pending_client_confirmation',
+      'resolved',
+      'closed_hardware_fault',
+      'closed_partial',
+      'refunded'
+    ));
+end $$;
+
+create index if not exists idx_tickets_reconnecting_deadline
+  on public.tickets (reconnection_deadline_at)
+  where status = 'reconnecting_standby' and recovery_email_sent_at is null;
+
+drop policy if exists "tickets_update_client_room" on public.tickets;
+create policy "tickets_update_client_room" on public.tickets
+  for update to anon, authenticated
+  using (public.is_client_room_authorized(ticket_code, client_session_token))
+  with check (
+    public.is_client_room_authorized(ticket_code, client_session_token)
+    and payment_status in ('pending', 'authorized', 'paid', 'voided')
+    and status in (
+      'waiting_payment',
+      'ready_to_connect',
+      'in_progress',
+      'reconnecting_standby',
+      'paused_disconnected',
+      'paused_connection_lost',
+      'pending_client_confirmation',
+      'closed_partial'
+    )
+  );
+
+-- Garantiza lectura de columnas de reconexión a operadores autenticados sin exponer client_session_token
+grant select (
+  disconnected_at,
+  reconnection_deadline_at,
+  recovery_email_sent_at,
+  recovery_token,
+  reconnection_attempts,
+  diagnostic_snapshot
+) on public.tickets to authenticated;
+
 -- Refresca automáticamente la caché de esquema de PostgREST tras ejecutar la migración
 notify pgrst, 'reload schema';
+
+
+

@@ -7,13 +7,14 @@ import {
   RISK_LEVELS,
 } from './factory-risk-gate.mjs';
 
-test('Factory Risk Gate classifies ALTO for critical SQL, server, AuthModal, ticketLogic, and .env files', () => {
+test('Factory Risk Gate classifies ALTO for critical SQL, server, AuthModal, ticketLogic, techEvaluation, and .env files', () => {
   const highPaths = [
     'supabase/schema.sql',
     'supabase/migrations/20261127000000_test.sql',
     'server.ts',
     'src/components/AuthModal.tsx',
     'src/utils/ticketLogic.ts',
+    'src/utils/techEvaluation.ts',
     '.env',
     '.env.support',
     '.env.example',

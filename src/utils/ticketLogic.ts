@@ -2,8 +2,11 @@ import type {
   AgentInstallType,
   AppView,
   CategoryOption,
+  ClosureChecklistKey,
+  ClosureChecklistState,
   DashboardMetrics,
   DispatchMode,
+  HardwareDiagnosisReport,
   IssueCategory,
   MemberTierType,
   NetTechnicianPayoutBreakdown,
@@ -11,6 +14,7 @@ import type {
   OrganizationMember,
   PaymentGateway,
   PaymentStatus,
+  PriceAdjustmentProposal,
   RemoteSessionRecord,
   ServiceTier,
   SupportTicket,
@@ -451,18 +455,35 @@ const PRIORITY_URGENCY_RANK: Record<TicketPriority, number> = {
 const ACTIVE_STATUS_SLA_RANK: Record<TicketStatus, number> = {
   ready_to_connect: 0,
   in_progress: 1,
-  waiting_payment: 2,
-  pending_client_confirmation: 3,
-  resolved: 4,
-  refunded: 5,
+  reconnecting_standby: 2,
+  waiting_payment: 3,
+  pending_client_confirmation: 4,
+  paused_disconnected: 5,
+  paused_connection_lost: 6,
+  resolved: 7,
+  closed_hardware_fault: 8,
+  closed_partial: 9,
+  refunded: 10,
 };
 
 export function sortTicketsByUrgencyAndSla(
   tickets: SupportTicket[]
 ): SupportTicket[] {
   return [...tickets].sort((a, b) => {
-    const aResolved = a.status === 'resolved' || a.status === 'refunded' ? 1 : 0;
-    const bResolved = b.status === 'resolved' || b.status === 'refunded' ? 1 : 0;
+    const aResolved =
+      a.status === 'resolved' ||
+      a.status === 'closed_hardware_fault' ||
+      a.status === 'closed_partial' ||
+      a.status === 'refunded'
+        ? 1
+        : 0;
+    const bResolved =
+      b.status === 'resolved' ||
+      b.status === 'closed_hardware_fault' ||
+      b.status === 'closed_partial' ||
+      b.status === 'refunded'
+        ? 1
+        : 0;
     if (aResolved !== bResolved) {
       return aResolved - bResolved;
     }
@@ -520,10 +541,19 @@ export function getStatusBadgeClass(status: TicketStatus): string {
       return 'bg-[#D1FAE5] text-emerald-800';
     case 'waiting_payment':
       return 'bg-[#FEF3C7] text-amber-800';
+    case 'reconnecting_standby':
+      return 'bg-amber-100 text-amber-900';
+    case 'paused_disconnected':
+    case 'paused_connection_lost':
+      return 'bg-amber-100 text-amber-900';
     case 'pending_client_confirmation':
       return 'bg-indigo-100 text-indigo-800';
     case 'resolved':
       return 'bg-[#D1FAE5] text-emerald-800';
+    case 'closed_hardware_fault':
+      return 'bg-rose-100 text-rose-800';
+    case 'closed_partial':
+      return 'bg-slate-200 text-slate-800';
     case 'refunded':
       return 'bg-slate-200 text-slate-700';
   }
@@ -930,10 +960,20 @@ export function getTicketStatusLabel(status: TicketStatus): string {
       return 'Listo para conectar';
     case 'in_progress':
       return 'En curso';
+    case 'reconnecting_standby':
+      return 'Espera activa (5 min)';
+    case 'paused_disconnected':
+      return 'En pausa · Correo enviado';
+    case 'paused_connection_lost':
+      return 'Pausado (Red/Energía)';
     case 'pending_client_confirmation':
       return 'Esperando confirmación';
     case 'resolved':
       return 'Resuelto';
+    case 'closed_hardware_fault':
+      return 'Fallo de Hardware ($0)';
+    case 'closed_partial':
+      return 'Cierre parcial ($0)';
     case 'refunded':
       return 'Anulado / Reembolsado';
   }
@@ -1194,6 +1234,12 @@ export function getClientRatingLabel(rating: number): string {
   }
 }
 
+export function shouldRedirectLegacySpecialistsPath(pathname: string): boolean {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  const lower = clean.toLowerCase();
+  return lower === '/postular' || lower === '/trabaja-con-nosotros';
+}
+
 export function parseAppRoute(pathname: string): {
   view: AppView;
   ticketCode: string | null;
@@ -1206,7 +1252,14 @@ export function parseAppRoute(pathname: string): {
   if (lower === '/dashboard') {
     return { view: 'tech_portal', ticketCode: null };
   }
-  if (lower === '/postular' || lower === '/trabaja-con-nosotros') {
+  if (lower === '/admin' || lower.startsWith('/admin/')) {
+    return { view: 'admin_panel', ticketCode: null };
+  }
+  if (
+    lower === '/red-especialistas' ||
+    lower === '/postular' ||
+    lower === '/trabaja-con-nosotros'
+  ) {
     return { view: 'technician_apply', ticketCode: null };
   }
   if (lower === '/registro-tecnico') {
@@ -1246,3 +1299,674 @@ export function validateRegistrationPassword(
   }
   return { valid: true };
 }
+
+export interface NormalizedCsatSubmission {
+  resolved: boolean;
+  client_rating: number | null;
+  client_feedback: string | null;
+  dispute_reason: string | null;
+}
+
+export type CsatNormalizationResult =
+  | { ok: true; value: NormalizedCsatSubmission }
+  | { ok: false; error: string };
+
+/**
+ * Normaliza payloads CSAT/disputa (aceptando alias heredados como csat_rating/csat_comment)
+ * hacia la fuente única de verdad en `public.tickets`:
+ * `client_rating`, `client_feedback`, `dispute_reason` y `disputed_at`.
+ */
+export function normalizeCsatSubmission(
+  rawBody: Record<string, unknown> | null | undefined
+): CsatNormalizationResult {
+  const body = rawBody ?? {};
+
+  const rawDispute =
+    typeof body.disputeReason === 'string'
+      ? body.disputeReason
+      : typeof body.dispute_reason === 'string'
+        ? body.dispute_reason
+        : '';
+  const trimmedDispute = rawDispute.trim().slice(0, 500);
+  const validDisputeReason = trimmedDispute.length >= 10 ? trimmedDispute : null;
+
+  const isResolved =
+    typeof body.resolved === 'boolean' ? body.resolved : !validDisputeReason;
+
+  if (!isResolved) {
+    if (!validDisputeReason) {
+      return {
+        ok: false,
+        error:
+          'Cuéntanos qué quedó pendiente (mínimo 10 caracteres) para activar la garantía.',
+      };
+    }
+    return {
+      ok: true,
+      value: {
+        resolved: false,
+        client_rating: null,
+        client_feedback: null,
+        dispute_reason: validDisputeReason,
+      },
+    };
+  }
+
+  const rawRating =
+    body.rating !== undefined && body.rating !== null
+      ? body.rating
+      : body.client_rating !== undefined && body.client_rating !== null
+        ? body.client_rating
+        : body.csat_rating;
+  const parsedRating = Number(rawRating);
+  if (!Number.isInteger(parsedRating) || parsedRating < 1 || parsedRating > 5) {
+    return {
+      ok: false,
+      error: 'Selecciona una calificación entre 1 y 5 estrellas.',
+    };
+  }
+
+  const rawFeedback =
+    typeof body.comment === 'string'
+      ? body.comment
+      : typeof body.client_feedback === 'string'
+        ? body.client_feedback
+        : typeof body.csat_comment === 'string'
+          ? body.csat_comment
+          : '';
+  const cleanFeedback = rawFeedback.trim().slice(0, 500) || null;
+
+  return {
+    ok: true,
+    value: {
+      resolved: true,
+      client_rating: parsedRating,
+      client_feedback: cleanFeedback,
+      dispute_reason: null,
+    },
+  };
+}
+
+export const HANDOVER_NOTES_MIN_LENGTH = 15;
+export const HANDOVER_NOTES_MAX_LENGTH = 1000;
+
+export function validateHandoverNotes(
+  rawNotes: unknown
+): { ok: true; value: string } | { ok: false; error: string } {
+  const clean = typeof rawNotes === 'string' ? rawNotes.trim() : '';
+  if (clean.length < HANDOVER_NOTES_MIN_LENGTH) {
+    return {
+      ok: false,
+      error: `Escribe notas de traspaso obligatorias (mínimo ${HANDOVER_NOTES_MIN_LENGTH} caracteres: qué se diagnosticó, qué se probó y motivo del escalamiento).`,
+    };
+  }
+  return {
+    ok: true,
+    value: clean.slice(0, HANDOVER_NOTES_MAX_LENGTH),
+  };
+}
+
+export function canReassignOrEscalateTicket(
+  ticket: {
+    status: string;
+    assigned_technician_id?: string | null;
+    assigned_to?: string | null;
+  } | null | undefined,
+  actorRole: 'owner' | 'admin' | 'supervisor' | 'technician' | string | null | undefined,
+  actorUserId?: string | null
+): boolean {
+  if (!ticket) return false;
+  const activeStatuses = new Set([
+    'ready_to_connect',
+    'in_progress',
+    'reconnecting_standby',
+    'paused_disconnected',
+    'paused_connection_lost',
+    'assigned',
+  ]);
+  if (!activeStatuses.has(ticket.status)) {
+    return false;
+  }
+  if (actorRole === 'owner' || actorRole === 'admin' || actorRole === 'supervisor') {
+    return true;
+  }
+  if (actorRole === 'technician' && actorUserId) {
+    return (
+      ticket.assigned_technician_id === actorUserId ||
+      ticket.assigned_to === actorUserId
+    );
+  }
+  return false;
+}
+
+// ============================================================================
+// BLOQUE A · CONTINGENCIAS OPERATIVAS (Escenarios 1, 5, 6, 7, 8 y 9)
+// ============================================================================
+
+export const PRICE_ADJUSTMENT_JUSTIFICATION_MIN_LENGTH = 15;
+export const ALLOWED_ADJUSTMENT_TIERS: readonly ServiceTier[] = [
+  'Optimización $29',
+  'Avanzado $39',
+];
+
+export function createPriceAdjustmentProposal(input: {
+  currentTier: ServiceTier;
+  proposedTier: ServiceTier;
+  justification: string;
+  proposedBy: string;
+  nowIso?: string;
+}):
+  | { ok: true; proposal: PriceAdjustmentProposal }
+  | { ok: false; error: string } {
+  const cleanJustification = String(input.justification ?? '').trim();
+  if (cleanJustification.length < PRICE_ADJUSTMENT_JUSTIFICATION_MIN_LENGTH) {
+    return {
+      ok: false,
+      error: `Debes detallar la justificación técnica del ajuste (mínimo ${PRICE_ADJUSTMENT_JUSTIFICATION_MIN_LENGTH} caracteres).`,
+    };
+  }
+  if (!ALLOWED_ADJUSTMENT_TIERS.includes(input.proposedTier)) {
+    return {
+      ok: false,
+      error: 'Solo se puede proponer ajuste hacia Optimización $29 o Avanzado $39.',
+    };
+  }
+  const currentPrice = getServiceTierPriceUsd(input.currentTier);
+  const proposedPrice = getServiceTierPriceUsd(input.proposedTier);
+  if (proposedPrice <= currentPrice) {
+    return {
+      ok: false,
+      error: 'La tarifa propuesta debe ser superior a la tarifa actualmente contratada.',
+    };
+  }
+  const nowIso = input.nowIso ?? new Date().toISOString();
+  return {
+    ok: true,
+    proposal: {
+      current_tier: input.currentTier,
+      proposed_tier: input.proposedTier,
+      current_price_usd: currentPrice,
+      proposed_price_usd: proposedPrice,
+      difference_usd: Math.max(0, roundUsdCents(proposedPrice - currentPrice)),
+      justification: cleanJustification.slice(0, 600),
+      proposed_by: String(input.proposedBy || 'Especialista asignado').trim().slice(0, 120),
+      proposed_at: nowIso,
+      status: 'pending',
+      responded_at: null,
+    },
+  };
+}
+
+export function applyClientPriceAdjustmentDecision(
+  ticket: {
+    service_tier: ServiceTier;
+    price_adjustment_proposal?: PriceAdjustmentProposal | null;
+  },
+  decision: 'approve' | 'reject',
+  clientAuthorized: boolean,
+  nowIso?: string
+):
+  | {
+      ok: true;
+      service_tier: ServiceTier;
+      price_adjustment_proposal: PriceAdjustmentProposal;
+    }
+  | { ok: false; error: string } {
+  if (!clientAuthorized) {
+    return {
+      ok: false,
+      error:
+        'Un técnico no puede modificar la tarifa unilateralmente. Se requiere autorización explícita del cliente.',
+    };
+  }
+  const proposal = ticket.price_adjustment_proposal;
+  if (!proposal || proposal.status !== 'pending') {
+    return {
+      ok: false,
+      error: 'No existe una propuesta de ajuste de tarifa pendiente para este ticket.',
+    };
+  }
+  const respondedAt = nowIso ?? new Date().toISOString();
+  if (decision === 'approve') {
+    return {
+      ok: true,
+      service_tier: proposal.proposed_tier,
+      price_adjustment_proposal: {
+        ...proposal,
+        status: 'approved',
+        responded_at: respondedAt,
+      },
+    };
+  }
+  return {
+    ok: true,
+    service_tier: ticket.service_tier,
+    price_adjustment_proposal: {
+      ...proposal,
+      status: 'rejected',
+      responded_at: respondedAt,
+    },
+  };
+}
+
+export const HARDWARE_DIAGNOSIS_MIN_LENGTH = 15;
+
+export function buildHardwareFaultClosure(
+  ticket: {
+    ticket_code: string;
+    client_name: string;
+    os_type: OperatingSystem;
+    service_tier: ServiceTier;
+  },
+  input: {
+    component: string;
+    diagnosis: string;
+    workshopRecommendation?: string;
+    technicianName: string;
+    nowIso?: string;
+  }
+):
+  | {
+      ok: true;
+      status: 'closed_hardware_fault';
+      payment_status: 'voided';
+      resolution_outcome: 'hardware_fault';
+      payoutAmountUsd: 0;
+      auto_capture_at: null;
+      resolved_at: string;
+      report: HardwareDiagnosisReport;
+    }
+  | { ok: false; error: string } {
+  const cleanComponent = String(input.component ?? '').trim();
+  const cleanDiagnosis = String(input.diagnosis ?? '').trim();
+  if (cleanComponent.length < 3) {
+    return {
+      ok: false,
+      error: 'Especifica el componente físico dañado (mínimo 3 caracteres).',
+    };
+  }
+  if (cleanDiagnosis.length < HARDWARE_DIAGNOSIS_MIN_LENGTH) {
+    return {
+      ok: false,
+      error: `Describe el diagnóstico técnico del fallo de hardware (mínimo ${HARDWARE_DIAGNOSIS_MIN_LENGTH} caracteres).`,
+    };
+  }
+  const issuedAt = input.nowIso ?? new Date().toISOString();
+  const cleanTech = String(input.technicianName || 'Especialista Remote Support 365').trim();
+  const cleanWorkshop =
+    String(input.workshopRecommendation ?? '').trim() ||
+    `Llevar el equipo a un centro de servicio técnico físico local para reemplazo o reparación en banco del componente: ${cleanComponent}.`;
+
+  const reportText = [
+    `INFORME OFICIAL DE DIAGNÓSTICO DE HARDWARE · ${ticket.ticket_code}`,
+    `==============================================================`,
+    `Fecha de emisión: ${issuedAt}`,
+    `Cliente: ${ticket.client_name}`,
+    `Sistema Operativo: ${ticket.os_type}`,
+    `Plan original solicitado: ${ticket.service_tier}`,
+    `Especialista evaluador: ${cleanTech}`,
+    ``,
+    `COMPONENTE CON FALLO FÍSICO DETECTADO:`,
+    cleanComponent,
+    ``,
+    `DIAGNÓSTICO TÉCNICO VERIFICADO:`,
+    cleanDiagnosis,
+    ``,
+    `RECOMENDACIÓN PARA TALLER LOCAL:`,
+    cleanWorkshop,
+    ``,
+    `GARANTÍA FINANCIERA REMOTE SUPPORT 365:`,
+    `Importe cobrado: $0.00 USD — La pre-autorización de pago ha sido anulada automáticamente al confirmarse un daño físico no reparable por software remoto.`,
+  ].join('\n');
+
+  return {
+    ok: true,
+    status: 'closed_hardware_fault',
+    payment_status: 'voided',
+    resolution_outcome: 'hardware_fault',
+    payoutAmountUsd: 0,
+    auto_capture_at: null,
+    resolved_at: issuedAt,
+    report: {
+      ticket_code: ticket.ticket_code,
+      client_name: ticket.client_name,
+      os_type: ticket.os_type,
+      component: cleanComponent.slice(0, 160),
+      diagnosis: cleanDiagnosis.slice(0, 1000),
+      workshop_recommendation: cleanWorkshop.slice(0, 600),
+      technician_name: cleanTech.slice(0, 120),
+      issued_at: issuedAt,
+      charge_usd: 0,
+      report_text: reportText,
+    },
+  };
+}
+
+export const MANDATORY_CLOSURE_CHECKLIST_ITEMS: ReadonlyArray<{
+  key: ClosureChecklistKey;
+  label: string;
+  hint: string;
+}> = [
+  {
+    key: 'backup_precaution',
+    label: '1. Confirmación de respaldo / precaución previa',
+    hint: 'Se verificó que archivos críticos del cliente estén resguardados antes de cambios profundos.',
+  },
+  {
+    key: 'root_cause_identified',
+    label: '2. Causa raíz identificada y documentada',
+    hint: 'Se determinó el origen real del incidente más allá del síntoma superficial.',
+  },
+  {
+    key: 'actions_executed',
+    label: '3. Acciones ejecutadas registradas',
+    hint: 'Todos los cambios, comandos o ajustes aplicados constan en el informe técnico.',
+  },
+  {
+    key: 'client_functional_validation',
+    label: '4. Validación funcional junto al cliente',
+    hint: 'El cliente probó en vivo que el sistema/aplicación opera correctamente antes de desconectar.',
+  },
+];
+
+export function createInitialClosureChecklist(): ClosureChecklistState {
+  return {
+    backup_precaution: false,
+    root_cause_identified: false,
+    actions_executed: false,
+    client_functional_validation: false,
+  };
+}
+
+export function isClosureChecklistComplete(
+  state: Partial<ClosureChecklistState> | null | undefined
+): boolean {
+  if (!state) return false;
+  return MANDATORY_CLOSURE_CHECKLIST_ITEMS.every((item) => state[item.key] === true);
+}
+
+export function buildStandardizedTechnicalReport(input: {
+  ticket: {
+    ticket_code: string;
+    os_type: OperatingSystem;
+    service_tier: ServiceTier;
+    problem_description: string;
+    created_at?: string | null;
+    claimed_at?: string | null;
+    resolved_at?: string | null;
+  };
+  rootCause?: string;
+  actionsTaken?: string;
+  preventiveRecommendations?: string;
+  nowIso?: string;
+}): string {
+  const { ticket } = input;
+  const endMs = Date.parse(input.nowIso ?? ticket.resolved_at ?? new Date().toISOString());
+  const createdMs = ticket.created_at ? Date.parse(ticket.created_at) : NaN;
+  const claimedMs = ticket.claimed_at ? Date.parse(ticket.claimed_at) : NaN;
+
+  const slaMinutes =
+    Number.isFinite(createdMs) && Number.isFinite(claimedMs) && claimedMs >= createdMs
+      ? Math.max(1, Math.round((claimedMs - createdMs) / 60_000))
+      : 3;
+
+  const sessionStartMs = Number.isFinite(claimedMs) ? claimedMs : createdMs;
+  const durationMinutes =
+    Number.isFinite(sessionStartMs) && Number.isFinite(endMs) && endMs >= sessionStartMs
+      ? Math.max(1, Math.round((endMs - sessionStartMs) / 60_000))
+      : 15;
+
+  const rootCause =
+    String(input.rootCause ?? '').trim() ||
+    `Incidente reportado en ${ticket.os_type}: ${ticket.problem_description}`;
+  const actionsTaken =
+    String(input.actionsTaken ?? '').trim() ||
+    `Diagnóstico remoto supervisado, corrección del componente afectado y validación funcional con el cliente.`;
+  const preventive =
+    String(input.preventiveRecommendations ?? '').trim() ||
+    `Mantener copias de seguridad periódicas, actualizaciones críticas del sistema operativo y evitar software de origen no verificado.`;
+
+  return [
+    `INFORME TÉCNICO DE CIERRE · ${ticket.ticket_code}`,
+    `Equipo / Sistema: ${ticket.os_type} · Plan: ${ticket.service_tier}`,
+    `Tiempo de respuesta SLA: ${slaMinutes} min`,
+    `Duración de sesión: ${durationMinutes} min`,
+    ``,
+    `Causa raíz: ${rootCause}`,
+    `Acciones realizadas: ${actionsTaken}`,
+    `Validación funcional: Confirmada en vivo con el cliente antes del cierre seguro de la sesión remota.`,
+    `Recomendaciones preventivas: ${preventive}`,
+  ].join('\n');
+}
+
+export const RECONNECT_WINDOW_HOURS = 24;
+
+export function buildConnectionPausePatch(input?: {
+  reason?: string;
+  nowIso?: string;
+}): {
+  status: 'paused_connection_lost';
+  paused_at: string;
+  reconnect_expires_at: string;
+  auto_capture_at: null;
+  pause_reason: string;
+} {
+  const nowIso = input?.nowIso ?? new Date().toISOString();
+  const baseMs = Date.parse(nowIso);
+  const expiresIso = new Date(
+    (Number.isFinite(baseMs) ? baseMs : Date.now()) + RECONNECT_WINDOW_HOURS * 60 * 60 * 1000
+  ).toISOString();
+  const pauseReason =
+    String(input?.reason ?? '').trim().slice(0, 400) ||
+    'Sesión pausada por interrupción de red o suministro eléctrico. Reloj SLA y pre-autorización congelados por 24 horas sin doble cobro.';
+
+  return {
+    status: 'paused_connection_lost',
+    paused_at: nowIso,
+    reconnect_expires_at: expiresIso,
+    auto_capture_at: null,
+    pause_reason: pauseReason,
+  };
+}
+
+export const PREAUTH_WINDOW_HOURS_BY_GATEWAY = {
+  paypal: 72,
+  stripe: 114,
+  google_pay: 114,
+  sandbox: 72,
+} as const;
+
+export const AUTO_CAPTURE_WINDOW_HOURS = 48;
+
+export interface CaptureEligibilityTicketInput {
+  status: string;
+  payment_status: string;
+  payment_gateway?: string | null;
+  authorized_at?: string | null;
+  payment_authorization_expires_at?: string | null;
+  auto_capture_at?: string | null;
+  client_confirmed_at?: string | null;
+  disputed_at?: string | null;
+  resolution_outcome?: string | null;
+  created_at?: string | null;
+}
+
+export type CaptureEligibilityResult =
+  | { eligible: true; alreadyCaptured: boolean; amountUsd: number; windowExpiresAtIso: string | null }
+  | { eligible: false; statusCode: 400 | 409; error: string };
+
+export function evaluateCaptureEligibility(input: {
+  ticket: CaptureEligibilityTicketInput;
+  actor: 'client' | 'admin';
+  parsedRating: number | null;
+  authoritativeAmountUsd: number | null;
+  nowMs?: number;
+}): CaptureEligibilityResult {
+  const { ticket, actor, parsedRating, authoritativeAmountUsd } = input;
+  const nowMs = input.nowMs ?? Date.now();
+
+  if (
+    authoritativeAmountUsd === null ||
+    !Number.isFinite(authoritativeAmountUsd) ||
+    authoritativeAmountUsd <= 0
+  ) {
+    return {
+      eligible: false,
+      statusCode: 400,
+      error: 'El plan del ticket no tiene un importe válido configurado en el servidor.',
+    };
+  }
+
+  if (ticket.payment_status === 'paid') {
+    return {
+      eligible: true,
+      alreadyCaptured: true,
+      amountUsd: authoritativeAmountUsd,
+      windowExpiresAtIso: null,
+    };
+  }
+
+  if (ticket.payment_status === 'voided' || ticket.payment_status === 'refunded') {
+    return {
+      eligible: false,
+      statusCode: 409,
+      error: 'No es posible capturar un ticket cuya autorización ya fue anulada o reembolsada.',
+    };
+  }
+
+  if (ticket.payment_status !== 'authorized') {
+    return {
+      eligible: false,
+      statusCode: 409,
+      error: 'El ticket requiere una pre-autorización de pago vigente antes de capturar.',
+    };
+  }
+
+  const rawGateway = String(ticket.payment_gateway ?? 'stripe').toLowerCase();
+  const maxHours =
+    rawGateway === 'paypal'
+      ? PREAUTH_WINDOW_HOURS_BY_GATEWAY.paypal
+      : rawGateway === 'sandbox'
+      ? PREAUTH_WINDOW_HOURS_BY_GATEWAY.sandbox
+      : PREAUTH_WINDOW_HOURS_BY_GATEWAY.stripe;
+
+  let windowExpiresAtMs = Number.NaN;
+  if (ticket.payment_authorization_expires_at) {
+    windowExpiresAtMs = Date.parse(ticket.payment_authorization_expires_at);
+  }
+  if (!Number.isFinite(windowExpiresAtMs)) {
+    let authStartMs = ticket.authorized_at ? Date.parse(ticket.authorized_at) : Number.NaN;
+    if (!Number.isFinite(authStartMs) && ticket.auto_capture_at) {
+      const autoMs = Date.parse(ticket.auto_capture_at);
+      if (Number.isFinite(autoMs)) {
+        authStartMs = autoMs - AUTO_CAPTURE_WINDOW_HOURS * 3600 * 1000;
+      }
+    }
+    if (!Number.isFinite(authStartMs) && ticket.created_at) {
+      authStartMs = Date.parse(ticket.created_at);
+    }
+    if (Number.isFinite(authStartMs)) {
+      windowExpiresAtMs = authStartMs + maxHours * 3600 * 1000;
+    }
+  }
+
+  if (Number.isFinite(windowExpiresAtMs) && nowMs > windowExpiresAtMs) {
+    return {
+      eligible: false,
+      statusCode: 409,
+      error: 'La ventana vigente de pre-autorización expiró; requiere nueva autorización del cliente.',
+    };
+  }
+
+  if (
+    ticket.disputed_at ||
+    (ticket.resolution_outcome && ticket.resolution_outcome !== 'resolved')
+  ) {
+    return {
+      eligible: false,
+      statusCode: 409,
+      error: 'La captura está bloqueada mientras exista una disputa o garantía de revisión activa.',
+    };
+  }
+
+  const blockedStatuses = new Set([
+    'waiting_payment',
+    'ready_to_connect',
+    'in_progress',
+    'paused_disconnected',
+    'paused_connection_lost',
+    'reconnecting_standby',
+    'closed_hardware_fault',
+    'closed_partial',
+    'refunded',
+  ]);
+  const hasResolutionConfirmation =
+    ticket.status === 'pending_client_confirmation' || Boolean(ticket.client_confirmed_at);
+
+  if (blockedStatuses.has(ticket.status) || !hasResolutionConfirmation) {
+    return {
+      eligible: false,
+      statusCode: 409,
+      error: 'El cobro solo puede capturarse después de emitir el cierre y confirmar la resolución del incidente.',
+    };
+  }
+
+  if (actor === 'client') {
+    if (!ticket.client_confirmed_at && (parsedRating === null || parsedRating < 1 || parsedRating > 5)) {
+      return {
+        eligible: false,
+        statusCode: 400,
+        error: 'Debes confirmar la resolución con una calificación de 1 a 5 estrellas antes de capturar el pago.',
+      };
+    }
+  } else {
+    const autoCaptureMs = ticket.auto_capture_at ? Date.parse(ticket.auto_capture_at) : Number.NaN;
+    const autoCaptureDue = Number.isFinite(autoCaptureMs) && nowMs >= autoCaptureMs;
+    if (!ticket.client_confirmed_at && !autoCaptureDue) {
+      return {
+        eligible: false,
+        statusCode: 409,
+        error: 'Aún está vigente la ventana de 48 h para que el cliente confirme o rechace la resolución.',
+      };
+    }
+  }
+
+  return {
+    eligible: true,
+    alreadyCaptured: false,
+    amountUsd: authoritativeAmountUsd,
+    windowExpiresAtIso: Number.isFinite(windowExpiresAtMs)
+      ? new Date(windowExpiresAtMs).toISOString()
+      : null,
+  };
+}
+
+export function resolveExplicitTicketSelection(
+  tickets: ReadonlyArray<Pick<SupportTicket, 'id' | 'ticket_code' | 'organization_id'>>,
+  requestedRef: string | null | undefined,
+  activeOrgId?: string | null
+): string | null {
+  const cleanRef = String(requestedRef ?? '').trim();
+  if (!cleanRef) return null;
+  const normalizedRef = cleanRef.toUpperCase();
+  const orgScoped = tickets.filter(
+    (t) => !activeOrgId || !t.organization_id || t.organization_id === activeOrgId
+  );
+  const match = orgScoped.find(
+    (t) =>
+      t.id === cleanRef ||
+      String(t.ticket_code ?? '').trim().toUpperCase() === normalizedRef
+  );
+  return match?.id ?? null;
+}
+
+export function getClosureActionButtonClasses(variant: 'confirm' | 'persist'): string {
+  const shared =
+    'w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold shadow-sm transition-colors cursor-pointer disabled:cursor-not-allowed';
+  if (variant === 'confirm') {
+    return `${shared} bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white`;
+  }
+  return `${shared} bg-[#0B192C] hover:bg-[#1E293B] disabled:bg-slate-400 text-white`;
+}
+
+

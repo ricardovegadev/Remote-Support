@@ -1,23 +1,41 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowRightLeft,
   Bot,
   CheckCircle2,
+  Clock,
   Copy,
+  Cpu,
+  DollarSign,
   ExternalLink,
   FileText,
   Loader2,
+  Mail,
+  PauseCircle,
   Play,
   RotateCcw,
   Search,
   ShieldCheck,
   Sparkles,
+  WifiOff,
+  X,
 } from 'lucide-react';
+import { getSupabaseClient, isSupabaseConfigured } from '../../lib/supabaseClient';
+import {
+  buildRecoveryRoomUrl,
+  formatCountdownMmSs,
+  isPausedOrReconnectingStatus,
+} from '../../utils/reconnectionLogic';
 import {
   runAiReportGenerator,
   runAiTechnicianAssistant,
 } from '../../services/aiService';
 import type {
   AiAgentConfig,
+  ClosureChecklistKey,
+  ClosureChecklistState,
+  OrganizationMember,
   ResolutionOutcome,
   SupportTicket,
   TicketMessage,
@@ -26,7 +44,9 @@ import type {
 import type { OrganizationRole } from '../../utils/rbac';
 import {
   buildRustDeskDeepLink,
-  buildTechnicalResolutionSummary,
+  buildStandardizedTechnicalReport,
+  canReassignOrEscalateTicket,
+  createInitialClosureChecklist,
   deriveTicketPriority,
   formatCategoryForOs,
   formatRustDeskId,
@@ -36,16 +56,32 @@ import {
   getServiceTierPriceUsd,
   getStatusBadgeClass,
   getTicketStatusLabel,
+  isClosureChecklistComplete,
+  MANDATORY_CLOSURE_CHECKLIST_ITEMS,
   sortTicketsByUrgencyAndSla,
 } from '../../utils/ticketLogic';
 import { TicketChatPanel } from '../TicketChatPanel';
+import {
+  HardwareFaultCloseModal,
+  PriceAdjustmentProposalModal,
+  type ContingencyActionResult,
+  type HardwareFaultPayload,
+  type PriceAdjustmentPayload,
+} from './TicketContingencyModals';
+import {
+  TicketReassignModal,
+  type TicketReassignPayload,
+  type TicketReassignResult,
+} from './TicketReassignModal';
 
 interface TicketsInboxViewProps {
   organizationId?: string;
   tickets: SupportTicket[];
   messages: TicketMessage[];
+  members?: OrganizationMember[];
   aiAgents?: AiAgentConfig[];
   operatorRole?: OrganizationRole;
+  currentOperatorUserId?: string | null;
   selectedTicketId: string | null;
   externalSearchQuery?: string;
   onSelectTicket: (ticketId: string) => void;
@@ -58,6 +94,20 @@ interface TicketsInboxViewProps {
     ticketId: string,
     outcome: Exclude<ResolutionOutcome, 'resolved'>
   ) => Promise<void>;
+  onReassignTicket?: (
+    payload: TicketReassignPayload
+  ) => Promise<TicketReassignResult>;
+  onProposePriceAdjustment?: (
+    payload: PriceAdjustmentPayload
+  ) => Promise<ContingencyActionResult>;
+  onCloseHardwareFault?: (
+    payload: HardwareFaultPayload
+  ) => Promise<ContingencyActionResult>;
+  onTogglePauseConnection?: (
+    ticketId: string,
+    action: 'pause' | 'resume',
+    reason?: string
+  ) => Promise<ContingencyActionResult>;
   onReopenTicket: (ticketId: string) => Promise<void>;
   onSendTechnicianMessage: (ticketId: string, text: string) => Promise<void>;
   onInspectConnectionRoom: (ticket: SupportTicket) => void;
@@ -67,8 +117,10 @@ export function TicketsInboxView({
   organizationId,
   tickets,
   messages,
+  members = [],
   aiAgents = [],
   operatorRole = 'technician',
+  currentOperatorUserId = null,
   selectedTicketId,
   externalSearchQuery = '',
   onSelectTicket,
@@ -78,6 +130,10 @@ export function TicketsInboxView({
   onResolveTicket,
   onAutoCaptureTicket,
   onVoidAuthorizationTicket,
+  onReassignTicket,
+  onProposePriceAdjustment,
+  onCloseHardwareFault,
+  onTogglePauseConnection,
   onReopenTicket,
   onSendTechnicianMessage,
   onInspectConnectionRoom,
@@ -86,12 +142,24 @@ export function TicketsInboxView({
   const [searchQuery, setSearchQuery] = useState(externalSearchQuery);
   const [copiedId, setCopiedId] = useState(false);
   const [resolutionDraft, setResolutionDraft] = useState('');
+  const [closureChecklist, setClosureChecklist] = useState<ClosureChecklistState>(
+    createInitialClosureChecklist
+  );
   const [closureError, setClosureError] = useState<string | null>(null);
   const [confirmingClosure, setConfirmingClosure] = useState(false);
   const [isMutatingTicket, setIsMutatingTicket] = useState(false);
   const [voidOutcome, setVoidOutcome] =
     useState<Exclude<ResolutionOutcome, 'resolved'>>('software_unresolved');
   const [isProcessingPaymentAction, setIsProcessingPaymentAction] = useState(false);
+  const [reassignModalOpen, setReassignModalOpen] = useState(false);
+  const [priceModalOpen, setPriceModalOpen] = useState(false);
+  const [hardwareModalOpen, setHardwareModalOpen] = useState(false);
+  const [isTogglingPause, setIsTogglingPause] = useState(false);
+  const [reassignToast, setReassignToast] = useState<string | null>(null);
+  const [copiedRecoveryUrl, setCopiedRecoveryUrl] = useState(false);
+  const [isReleasingPriorityQueue, setIsReleasingPriorityQueue] = useState(false);
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+  const autoEmailTriggeredTicketRef = useRef<string | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
   const [assistantLoading, setAssistantLoading] = useState(false);
   const [assistantData, setAssistantData] = useState<{
@@ -115,7 +183,10 @@ export function TicketsInboxView({
   const filteredTickets = sortTicketsByUrgencyAndSla(
     tickets.filter((ticket) => {
       const matchesStatus =
-        statusFilter === 'all' || ticket.status === statusFilter;
+        statusFilter === 'all' ||
+        ticket.status === statusFilter ||
+        (statusFilter === 'paused_connection_lost' &&
+          isPausedOrReconnectingStatus(ticket.status));
       const q = searchQuery.trim().toLowerCase();
       const matchesQuery =
         !q ||
@@ -127,23 +198,152 @@ export function TicketsInboxView({
     })
   );
 
-  const activeTicket =
-    tickets.find((t) => t.id === selectedTicketId) ?? filteredTickets[0] ?? null;
+  const activeTicket = selectedTicketId
+    ? tickets.find((t) => t.id === selectedTicketId) ?? null
+    : null;
 
   useEffect(() => {
     if (!activeTicket) {
       setResolutionDraft('');
+      setClosureChecklist(createInitialClosureChecklist());
       setClosureError(null);
       setConfirmingClosure(false);
       setAssistantData(null);
       return;
     }
     setResolutionDraft(activeTicket.resolution_notes ?? '');
+    setClosureChecklist(createInitialClosureChecklist());
     setClosureError(null);
     setConfirmingClosure(false);
     setCopiedId(false);
+    setCopiedRecoveryUrl(false);
     setAssistantData(null);
   }, [activeTicket?.id]);
+
+  const activePriorityReturnUntil =
+    activeTicket?.diagnostic_snapshot?.priority_return_until ?? null;
+  const isPriorityReturnActive = Boolean(
+    activeTicket?.status === 'in_progress' &&
+      activePriorityReturnUntil &&
+      Date.parse(activePriorityReturnUntil) > nowTickMs
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const needsTick =
+      activeTicket?.status === 'reconnecting_standby' ||
+      Boolean(
+        activeTicket?.status === 'in_progress' &&
+          activePriorityReturnUntil &&
+          Date.parse(activePriorityReturnUntil) > Date.now()
+      );
+    if (!needsTick) return;
+    setNowTickMs(Date.now());
+    const interval = window.setInterval(() => setNowTickMs(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, [activeTicket?.id, activeTicket?.status, activeTicket?.reconnection_deadline_at, activePriorityReturnUntil]);
+
+  useEffect(() => {
+    if (!activeTicket || activeTicket.status !== 'reconnecting_standby') return;
+    if (activeTicket.recovery_email_sent_at) return;
+    if (!activeTicket.reconnection_deadline_at) return;
+    const countdown = formatCountdownMmSs(activeTicket.reconnection_deadline_at, nowTickMs);
+    if (!countdown.expired) return;
+    if (autoEmailTriggeredTicketRef.current === activeTicket.id) return;
+    autoEmailTriggeredTicketRef.current = activeTicket.id;
+
+    void (async () => {
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (isSupabaseConfigured()) {
+          const client = getSupabaseClient();
+          const sessionRes = client ? await client.auth.getSession() : null;
+          const token = sessionRes?.data.session?.access_token;
+          if (token) headers.Authorization = `Bearer ${token}`;
+        }
+        await fetch(
+          `/api/tickets/${encodeURIComponent(activeTicket.ticket_code)}/send-recovery-email`,
+          { method: 'POST', headers }
+        );
+      } catch {
+        // El barrido del servidor también cubre el disparo idempotente
+      }
+    })();
+  }, [
+    activeTicket?.id,
+    activeTicket?.ticket_code,
+    activeTicket?.status,
+    activeTicket?.reconnection_deadline_at,
+    activeTicket?.recovery_email_sent_at,
+    nowTickMs,
+  ]);
+
+  const handleCopyRecoveryLink = async (ticket: SupportTicket) => {
+    let urlToCopy =
+      typeof window !== 'undefined' && ticket.recovery_token
+        ? buildRecoveryRoomUrl(window.location.origin, ticket.ticket_code, ticket.recovery_token)
+        : typeof window !== 'undefined'
+          ? `${window.location.origin}/sesion/${ticket.ticket_code}`
+          : `/sesion/${ticket.ticket_code}`;
+
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (isSupabaseConfigured()) {
+        const client = getSupabaseClient();
+        const sessionRes = client ? await client.auth.getSession() : null;
+        const token = sessionRes?.data.session?.access_token;
+        if (token) headers.Authorization = `Bearer ${token}`;
+      }
+      const res = await fetch(
+        `/api/tickets/${encodeURIComponent(ticket.ticket_code)}/send-recovery-email`,
+        { method: 'POST', headers }
+      );
+      if (res.ok) {
+        const json = (await res.json()) as { recoveryUrl?: string };
+        if (json.recoveryUrl) urlToCopy = json.recoveryUrl;
+      }
+    } catch {
+      // Usa el enlace local ya construido
+    }
+
+    try {
+      await navigator.clipboard.writeText(urlToCopy);
+    } catch {
+      // Fallback silencioso
+    }
+    setCopiedRecoveryUrl(true);
+    setReassignToast(`Enlace directo de recuperación copiado para #${ticket.ticket_code}.`);
+    window.setTimeout(() => setCopiedRecoveryUrl(false), 2600);
+  };
+
+  const handleReleaseToPriorityQueue = async (ticket: SupportTicket) => {
+    if (!onReassignTicket || isReleasingPriorityQueue) return;
+    setIsReleasingPriorityQueue(true);
+    try {
+      const snapshotSummary =
+        ticket.diagnostic_snapshot?.ai_diagnosis_summary ||
+        ticket.ai_diagnosis_summary ||
+        ticket.problem_description;
+      const handoverNotes = `Cliente regresó tras reconexión automática (#${ticket.ticket_code}). Especialista original ocupado; se libera a cola prioritaria con diagnostic_snapshot íntegro: ${String(
+        snapshotSummary ?? ''
+      ).slice(0, 260)}`;
+      const res = await onReassignTicket({
+        ticketId: ticket.id,
+        nextTechId: null,
+        nextTechName: null,
+        nextTechSpecialty: null,
+        handoverNotes,
+      });
+      if (res.ok) {
+        setReassignToast(
+          res.summary ||
+            `Ticket #${ticket.ticket_code} liberado a cola prioritaria con historial completo y sin doble cobro.`
+        );
+      }
+    } finally {
+      setIsReleasingPriorityQueue(false);
+    }
+  };
 
   const activeTicketMessages = activeTicket
     ? messages.filter((m) => m.ticket_id === activeTicket.id)
@@ -205,11 +405,14 @@ export function TicketsInboxView({
     try {
       if (!reportGeneratorEnabled) {
         setResolutionDraft(
-          buildTechnicalResolutionSummary(
-            activeTicket,
-            resolutionDraft,
-            includePreventiveRule
-          )
+          buildStandardizedTechnicalReport({
+            ticket: activeTicket,
+            rootCause: activeTicket.ai_diagnosis_summary || activeTicket.problem_description,
+            actionsTaken: resolutionDraft.trim() || undefined,
+            preventiveRecommendations: includePreventiveRule
+              ? undefined
+              : 'N/A (regla preventiva desactivada por gobernanza).',
+          })
         );
         return;
       }
@@ -236,9 +439,25 @@ export function TicketsInboxView({
     }
   };
 
+  const checklistReady = isClosureChecklistComplete(closureChecklist);
+  const completedChecklistCount = MANDATORY_CLOSURE_CHECKLIST_ITEMS.filter(
+    (item) => closureChecklist[item.key]
+  ).length;
+
+  const toggleChecklistItem = (key: ClosureChecklistKey) => {
+    setClosureChecklist((prev) => ({ ...prev, [key]: !prev[key] }));
+    if (closureError) setClosureError(null);
+  };
+
   const handleRequestClosureConfirmation = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeTicket) return;
+    if (!checklistReady) {
+      setClosureError(
+        'Completa los 4 puntos obligatorios del checklist de calidad antes de cerrar el ticket.'
+      );
+      return;
+    }
     if (resolutionDraft.trim().length < 10) {
       setClosureError(
         'Describe brevemente qué se reparó o genera el informe con AI Report Generator.'
@@ -250,17 +469,23 @@ export function TicketsInboxView({
   };
 
   const handleConfirmCloseTicket = async () => {
-    if (!activeTicket) return;
+    if (!activeTicket || !checklistReady) return;
     setIsMutatingTicket(true);
     try {
       let finalReport = resolutionDraft.trim();
-      if (!finalReport.includes('INFORME TÉCNICO')) {
+      if (
+        !finalReport.includes('INFORME TÉCNICO') ||
+        !/Tiempo de respuesta SLA:/i.test(finalReport)
+      ) {
         if (!reportGeneratorEnabled) {
-          finalReport = buildTechnicalResolutionSummary(
-            activeTicket,
-            finalReport,
-            includePreventiveRule
-          );
+          finalReport = buildStandardizedTechnicalReport({
+            ticket: activeTicket,
+            rootCause: activeTicket.ai_diagnosis_summary || activeTicket.problem_description,
+            actionsTaken: finalReport,
+            preventiveRecommendations: includePreventiveRule
+              ? undefined
+              : 'N/A (regla preventiva desactivada por gobernanza).',
+          });
         } else {
           const aiRes = await runAiReportGenerator(activeTicket, finalReport, {
             includePreventive: includePreventiveRule,
@@ -290,9 +515,11 @@ export function TicketsInboxView({
               { id: 'all', label: 'Todos' },
               { id: 'ready_to_connect', label: 'Listos para conectar' },
               { id: 'in_progress', label: 'En curso' },
+              { id: 'paused_connection_lost', label: 'Pausados' },
               { id: 'pending_client_confirmation', label: 'Esperando confirmación' },
               { id: 'waiting_payment', label: 'Pendiente' },
               { id: 'resolved', label: 'Resueltos' },
+              { id: 'closed_hardware_fault', label: 'Fallo Hardware' },
               { id: 'refunded', label: 'Anulados' },
             ] as const
           ).map((tab) => {
@@ -419,7 +646,20 @@ export function TicketsInboxView({
         </div>
 
         {/* Right Workspace */}
-        {activeTicket && (
+        {!activeTicket ? (
+          <div
+            data-testid="ticket-empty-selection"
+            className="xl:col-span-7 bg-white border border-dashed border-[#CBD5E1] rounded-xl p-8 text-center space-y-2 shadow-[0_1px_3px_rgba(15,23,42,0.03)]"
+          >
+            <p className="text-sm font-bold text-[#0F172A]">
+              Selecciona un ticket para ver su detalle
+            </p>
+            <p className="text-xs text-[#64748B]">
+              Elige una solicitud de la lista o abre la bandeja con{' '}
+              <code className="font-mono text-[#2563EB]">?ticket=RS-XXXX</code>.
+            </p>
+          </div>
+        ) : (
           <div className="xl:col-span-7 space-y-6">
             <div className="bg-white border border-[#E5E9F2] rounded-xl p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)] space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-[#E5E9F2]">
@@ -642,8 +882,11 @@ export function TicketsInboxView({
                     </button>
                   )}
                   {activeTicket.status !== 'in_progress' &&
+                    !isPausedOrReconnectingStatus(activeTicket.status) &&
                     activeTicket.status !== 'pending_client_confirmation' &&
                     activeTicket.status !== 'resolved' &&
+                    activeTicket.status !== 'closed_hardware_fault' &&
+                    activeTicket.status !== 'closed_partial' &&
                     activeTicket.status !== 'refunded' && (
                       <button
                         type="button"
@@ -654,7 +897,313 @@ export function TicketsInboxView({
                         <span>Iniciar Sesión Activa</span>
                       </button>
                     )}
+                  {onReassignTicket &&
+                    canReassignOrEscalateTicket(
+                      activeTicket,
+                      operatorRole,
+                      currentOperatorUserId
+                    ) && (
+                      <button
+                        type="button"
+                        data-testid="open-reassign-ticket-btn"
+                        onClick={() => setReassignModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1D4ED8] bg-white hover:bg-blue-50 border border-[#BFDBFE] rounded-lg transition-colors cursor-pointer"
+                      >
+                        <ArrowRightLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Reasignar / Escalar</span>
+                      </button>
+                    )}
+                  {onProposePriceAdjustment &&
+                    canReassignOrEscalateTicket(
+                      activeTicket,
+                      operatorRole,
+                      currentOperatorUserId
+                    ) &&
+                    getServiceTierPriceUsd(activeTicket.service_tier) < 39 &&
+                    activeTicket.price_adjustment_proposal?.status !== 'pending' && (
+                      <button
+                        type="button"
+                        data-testid="open-price-adjustment-btn"
+                        onClick={() => setPriceModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0B1528] bg-white hover:bg-slate-50 border border-[#BFDBFE] rounded-lg transition-colors cursor-pointer"
+                      >
+                        <DollarSign className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
+                        <span>Proponer ajuste de tarifa</span>
+                      </button>
+                    )}
+                  {onTogglePauseConnection &&
+                    canReassignOrEscalateTicket(
+                      activeTicket,
+                      operatorRole,
+                      currentOperatorUserId
+                    ) && (
+                      <button
+                        type="button"
+                        disabled={isTogglingPause}
+                        data-testid="toggle-pause-connection-btn"
+                        onClick={async () => {
+                          setIsTogglingPause(true);
+                          try {
+                            const action = isPausedOrReconnectingStatus(activeTicket.status)
+                              ? 'resume'
+                              : 'pause';
+                            const res = await onTogglePauseConnection(
+                              activeTicket.id,
+                              action
+                            );
+                            if (res.ok && res.summary) {
+                              setReassignToast(res.summary);
+                            }
+                          } finally {
+                            setIsTogglingPause(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        {isPausedOrReconnectingStatus(activeTicket.status) ? (
+                          <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <PauseCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {isPausedOrReconnectingStatus(activeTicket.status)
+                            ? 'Reanudar sesión'
+                            : 'Pausar por interrupción de red/energía'}
+                        </span>
+                      </button>
+                    )}
+                  {onCloseHardwareFault &&
+                    canReassignOrEscalateTicket(
+                      activeTicket,
+                      operatorRole,
+                      currentOperatorUserId
+                    ) && (
+                      <button
+                        type="button"
+                        data-testid="open-hardware-fault-btn"
+                        onClick={() => setHardwareModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Cerrar por Fallo de Hardware</span>
+                      </button>
+                    )}
                 </div>
+
+                {activeTicket.price_adjustment_proposal && (
+                  <div
+                    role="status"
+                    data-testid="inbox-price-adjustment-banner"
+                    className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1 ${
+                      activeTicket.price_adjustment_proposal.status === 'approved'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                        : activeTicket.price_adjustment_proposal.status === 'rejected'
+                          ? 'border-slate-300 bg-slate-100 text-slate-800'
+                          : 'border-blue-200 bg-white text-[#0B1528]'
+                    }`}
+                  >
+                    <p className="font-semibold">
+                      {activeTicket.price_adjustment_proposal.status === 'pending'
+                        ? `Propuesta de ajuste enviada al cliente: ${activeTicket.price_adjustment_proposal.current_tier} → ${activeTicket.price_adjustment_proposal.proposed_tier} (esperando autorización)`
+                        : activeTicket.price_adjustment_proposal.status === 'approved'
+                          ? `Ajuste autorizado por el cliente: nueva tarifa ${activeTicket.price_adjustment_proposal.proposed_tier}`
+                          : `El cliente rechazó el ajuste a ${activeTicket.price_adjustment_proposal.proposed_tier} y mantiene ${activeTicket.service_tier}`}
+                    </p>
+                    <p className="text-[11px] opacity-85">
+                      Justificación: {activeTicket.price_adjustment_proposal.justification}
+                    </p>
+                  </div>
+                )}
+
+                {/* Estado reconnecting_standby: banner ámbar con cuenta regresiva en vivo MM:SS */}
+                {activeTicket.status === 'reconnecting_standby' && (
+                  <div
+                    role="status"
+                    data-testid="inbox-standby-banner"
+                    className="rounded-xl border-2 border-amber-400 bg-amber-50 px-4 py-3 text-xs text-amber-950 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 font-bold text-amber-950">
+                        <WifiOff className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
+                        <span>Cliente desconectado — Espera activa</span>
+                      </span>
+                      <span
+                        data-testid="standby-countdown-badge"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-amber-300 font-mono font-bold text-amber-950 tabular-nums"
+                      >
+                        <Clock className="w-3.5 h-3.5 text-amber-700" aria-hidden="true" />
+                        <span>
+                          {formatCountdownMmSs(activeTicket.reconnection_deadline_at, nowTickMs).label}
+                        </span>
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-amber-900 leading-relaxed">
+                      Historial del chat y diagnóstico guardados en <span className="font-mono">diagnostic_snapshot</span>. Si el cliente recupera red antes de que venza el contador, la sesión se reanudará automáticamente; al vencer los 5 min se enviará el correo automático de recuperación.
+                    </p>
+                  </div>
+                )}
+
+                {/* Estado paused_disconnected (> 5 min): correo enviado y especialista libre */}
+                {activeTicket.status === 'paused_disconnected' && (
+                  <div
+                    role="status"
+                    data-testid="inbox-paused-disconnected-banner"
+                    className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 space-y-2"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="space-y-1 min-w-0">
+                        <p className="font-bold flex items-center gap-1.5">
+                          <Mail className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
+                          <span>Sesión en pausa · Correo de recuperación enviado al cliente</span>
+                        </p>
+                        <p className="text-[11px] text-amber-900 leading-relaxed">
+                          SLA y autocobro congelados por 24 h sin doble cobro. Puedes atender otros tickets libremente; recibirás una alerta prioritaria de 3 min en cuanto el cliente regrese.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="copy-recovery-link-btn"
+                        onClick={() => void handleCopyRecoveryLink(activeTicket)}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-300 hover:bg-amber-100 text-[11px] font-semibold text-[#0B1528] whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
+                        <span>
+                          {copiedRecoveryUrl
+                            ? '¡Enlace copiado!'
+                            : 'Copiar enlace de recuperación'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Retorno del cliente tras recuperación: ventana prioritaria 3 minutos + liberación 1 clic */}
+                {isPriorityReturnActive && (
+                  <div
+                    role="status"
+                    data-testid="inbox-client-returned-banner"
+                    className="rounded-xl border-2 border-emerald-400 bg-emerald-50 px-4 py-3 text-xs text-emerald-950 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 font-bold text-emerald-950">
+                        <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" aria-hidden="true" />
+                        <span>
+                          ¡Cliente de vuelta! Sesión reanudada (reconexión #{activeTicket.reconnection_attempts ?? 1})
+                        </span>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white border border-emerald-300 font-mono font-bold text-emerald-900 tabular-nums">
+                        <Clock className="w-3.5 h-3.5 text-[#10B981]" aria-hidden="true" />
+                        <span>
+                          Ventana prioritaria {formatCountdownMmSs(activePriorityReturnUntil, nowTickMs).label}
+                        </span>
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-emerald-900 leading-relaxed">
+                      El cliente restauró el chat y el contexto previo del diagnóstico. Retoma el chat/RustDesk ahora o libera el ticket en 1 clic a la cola prioritaria si estás atendiendo otra sesión.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {rustdeskDeepLink && (
+                        <a
+                          href={rustdeskDeepLink}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-semibold transition-colors"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Retomar RustDesk</span>
+                        </a>
+                      )}
+                      {onReassignTicket && (
+                        <button
+                          type="button"
+                          disabled={isReleasingPriorityQueue}
+                          data-testid="release-priority-queue-btn"
+                          onClick={() => void handleReleaseToPriorityQueue(activeTicket)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-950 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                          <ArrowRightLeft className="w-3.5 h-3.5 text-[#10B981]" aria-hidden="true" />
+                          <span>
+                            {isReleasingPriorityQueue
+                              ? 'Liberando a cola prioritaria...'
+                              : 'Liberar a cola prioritaria (1 clic)'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {activeTicket.status === 'paused_connection_lost' && (
+                  <div
+                    role="status"
+                    data-testid="inbox-paused-banner"
+                    className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 space-y-1"
+                  >
+                    <p className="font-semibold">
+                      Sesión pausada por interrupción de red/energía · SLA y pre-autorización congelados
+                    </p>
+                    <p className="text-[11px] text-amber-900">
+                      El cliente puede reconectar sin doble cobro desde{' '}
+                      <span className="font-mono font-semibold">
+                        /sesion/{activeTicket.ticket_code}
+                      </span>
+                      {activeTicket.reconnect_expires_at
+                        ? ` hasta ${new Date(activeTicket.reconnect_expires_at).toLocaleString(
+                            'es-EC',
+                            { dateStyle: 'short', timeStyle: 'short' }
+                          )}`
+                        : ' durante las próximas 24 horas'}
+                      .
+                    </p>
+                  </div>
+                )}
+
+                {activeTicket.status === 'closed_partial' && (
+                  <div
+                    role="status"
+                    data-testid="inbox-closed-partial-banner"
+                    className="rounded-xl border border-slate-300 bg-slate-100 px-3.5 py-2.5 text-xs text-slate-800 space-y-1"
+                  >
+                    <p className="font-semibold text-[#0B1528]">
+                      Cierre parcial automático · Ventana de 24 h superada sin reconexión ($0 USD)
+                    </p>
+                    <p className="text-[11px] text-slate-700">
+                      Pre-autorización anulada automáticamente e informe parcial archivado en las notas de resolución.
+                    </p>
+                  </div>
+                )}
+
+                {reassignToast && (
+                  <div
+                    role="status"
+                    data-testid="reassign-toast"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900"
+                  >
+                    <span className="flex items-center gap-2 font-medium">
+                      <CheckCircle2 className="w-4 h-4 shrink-0 text-[#10B981]" aria-hidden="true" />
+                      <span>{reassignToast}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setReassignToast(null)}
+                      aria-label="Cerrar notificación"
+                      className="rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+
+                {activeTicket.dispute_reason && (
+                  <div
+                    role="status"
+                    className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-950"
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 mt-0.5" aria-hidden="true" />
+                    <div>
+                      <p className="font-semibold">Garantía / Disputa reportada por el cliente</p>
+                      <p className="mt-0.5 text-amber-900">{activeTicket.dispute_reason}</p>
+                    </div>
+                  </div>
+                )}
 
                 {/* Controles administrativos de Pre-Autorización / Captura 48 h / Void (ADR-06) */}
                 {isAdminOrOwner &&
@@ -742,9 +1291,12 @@ export function TicketsInboxView({
             {/* Live Chat + AI Report Generator Closure */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
               <TicketChatPanel
+                ticketId={activeTicket.id}
                 ticketCode={activeTicket.ticket_code}
                 messages={activeTicketMessages}
                 currentRole="technician"
+                senderId={activeTicket.assigned_technician_id}
+                senderLabel={activeTicket.assigned_technician_name || 'Técnico Especialista'}
                 disabled={activeTicket.status === 'resolved'}
                 onSendMessage={(text) =>
                   void onSendTechnicianMessage(activeTicket.id, text)
@@ -776,52 +1328,104 @@ export function TicketsInboxView({
                     )}
                   </div>
 
-                  {activeTicket.status !== 'resolved' && (
-                    <button
-                      type="button"
-                      disabled={reportLoading}
-                      onClick={() => void handleGenerateAiReport()}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2563EB] hover:text-[#1D4ED8] whitespace-nowrap"
-                    >
-                      {reportLoading ? (
-                        <Loader2
-                          className="w-3.5 h-3.5 animate-spin shrink-0"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Sparkles
-                          className="w-3.5 h-3.5 shrink-0"
-                          aria-hidden="true"
-                        />
-                      )}
-                      <span>
-                        {reportLoading
-                          ? 'Generando...'
-                          : reportGeneratorEnabled
-                          ? 'AI Report Generator'
-                          : 'Plantilla manual (IA pausada)'}
-                      </span>
-                    </button>
-                  )}
+                  {activeTicket.status !== 'resolved' &&
+                    activeTicket.status !== 'closed_hardware_fault' &&
+                    activeTicket.status !== 'refunded' && (
+                      <button
+                        type="button"
+                        disabled={reportLoading}
+                        onClick={() => void handleGenerateAiReport()}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2563EB] hover:text-[#1D4ED8] whitespace-nowrap"
+                      >
+                        {reportLoading ? (
+                          <Loader2
+                            className="w-3.5 h-3.5 animate-spin shrink-0"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Sparkles
+                            className="w-3.5 h-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>
+                          {reportLoading
+                            ? 'Generando...'
+                            : reportGeneratorEnabled
+                            ? 'AI Report Generator'
+                            : 'Plantilla estándar'}
+                        </span>
+                      </button>
+                    )}
                 </div>
+
+                {/* Escenario 6: Checklist obligatorio de 4 puntos antes de habilitar cierre */}
+                {activeTicket.status !== 'resolved' &&
+                  activeTicket.status !== 'closed_hardware_fault' &&
+                  activeTicket.status !== 'refunded' &&
+                  activeTicket.status !== 'pending_client_confirmation' && (
+                    <div
+                      data-testid="mandatory-closure-checklist"
+                      className="rounded-xl border border-[#E5E9F2] bg-[#F8FAFC] p-3.5 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-[11px] font-bold uppercase tracking-wide text-[#0B1528]">
+                          Checklist obligatorio de atención
+                        </p>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
+                            checklistReady
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {completedChecklistCount}/4 completados
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {MANDATORY_CLOSURE_CHECKLIST_ITEMS.map((item) => (
+                          <label
+                            key={item.key}
+                            className="flex items-start gap-2.5 cursor-pointer text-xs text-[#0F172A]"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={closureChecklist[item.key]}
+                              onChange={() => toggleChecklistItem(item.key)}
+                              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#2563EB] focus:ring-[#2563EB]"
+                            />
+                            <span className="leading-snug">
+                              <strong className="font-semibold">{item.label}</strong>
+                              <span className="block text-[11px] text-slate-600">
+                                {item.hint}
+                              </span>
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                 <div>
                   <label
                     htmlFor="resolution-notes"
                     className="block text-xs font-medium text-[#64748B] mb-1.5"
                   >
-                    Resumen técnico de resolución para el cliente
+                    Informe técnico estandarizado (SLA, duración, causa raíz, acciones y prevención)
                   </label>
                   <textarea
                     id="resolution-notes"
-                    rows={5}
+                    rows={6}
                     value={resolutionDraft}
-                    disabled={activeTicket.status === 'resolved'}
+                    disabled={
+                      activeTicket.status === 'resolved' ||
+                      activeTicket.status === 'closed_hardware_fault'
+                    }
                     onChange={(e) => {
                       setResolutionDraft(e.target.value);
                       if (closureError) setClosureError(null);
                     }}
-                    placeholder="Describe las acciones ejecutadas o genera el informe automático..."
+                    placeholder="Describe causa raíz y acciones ejecutadas o genera el informe estandarizado..."
                     className="w-full rounded-xl border border-[#E5E9F2] px-3.5 py-2.5 text-xs text-[#0F172A] placeholder:text-slate-500 focus:border-[#2563EB] focus:outline-none disabled:bg-[#F8FAFC] disabled:text-[#64748B]"
                   />
                   {closureError && (
@@ -834,21 +1438,27 @@ export function TicketsInboxView({
                   )}
                 </div>
 
-                {activeTicket.status === 'resolved' || activeTicket.status === 'refunded' ? (
+                {activeTicket.status === 'resolved' ||
+                activeTicket.status === 'refunded' ||
+                activeTicket.status === 'closed_hardware_fault' ? (
                   <div className="pt-2 border-t border-[#E5E9F2] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="space-y-1">
                       <div
                         className={`flex items-center gap-2 text-xs font-semibold ${
-                          activeTicket.status === 'refunded'
-                            ? 'text-slate-700'
-                            : 'text-[#059669]'
+                          activeTicket.status === 'closed_hardware_fault'
+                            ? 'text-rose-800'
+                            : activeTicket.status === 'refunded'
+                              ? 'text-slate-700'
+                              : 'text-[#059669]'
                         }`}
                       >
                         <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
                         <span>
-                          {activeTicket.status === 'refunded'
-                            ? 'Ticket anulado · Retención liberada ($0 comisión)'
-                            : 'Ticket Resuelto y confirmado'}
+                          {activeTicket.status === 'closed_hardware_fault'
+                            ? 'Cerrado por Fallo de Hardware · Auto-void $0 e Informe Oficial emitido'
+                            : activeTicket.status === 'refunded'
+                              ? 'Ticket anulado · Retención liberada ($0 comisión)'
+                              : 'Ticket Resuelto y confirmado'}
                         </span>
                       </div>
                       {typeof activeTicket.client_rating === 'number' && (
@@ -928,11 +1538,16 @@ export function TicketsInboxView({
                 ) : (
                   <button
                     type="submit"
+                    disabled={!checklistReady}
                     data-testid="resolve-incident-btn"
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-xl transition-colors shadow-sm cursor-pointer"
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed rounded-xl transition-colors shadow-sm cursor-pointer"
                   >
                     <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-                    <span>Resolver incidencia</span>
+                    <span>
+                      {checklistReady
+                        ? 'Resolver incidencia'
+                        : `Completa el checklist (${completedChecklistCount}/4) para cerrar`}
+                    </span>
                   </button>
                 )}
               </form>
@@ -940,6 +1555,56 @@ export function TicketsInboxView({
           </div>
         )}
       </div>
+      {reassignModalOpen && activeTicket && onReassignTicket && (
+        <TicketReassignModal
+          ticket={activeTicket}
+          members={members}
+          onClose={() => setReassignModalOpen(false)}
+          onConfirm={async (payload) => {
+            const result = await onReassignTicket(payload);
+            if (result.ok) {
+              setReassignToast(
+                result.summary ??
+                  'Reasignación registrada con notas de traspaso y sin doble cobro.'
+              );
+            }
+            return result;
+          }}
+        />
+      )}
+      {priceModalOpen && activeTicket && onProposePriceAdjustment && (
+        <PriceAdjustmentProposalModal
+          ticket={activeTicket}
+          onClose={() => setPriceModalOpen(false)}
+          onConfirm={async (payload) => {
+            const result = await onProposePriceAdjustment(payload);
+            if (result.ok) {
+              setReassignToast(
+                result.summary ??
+                  'Propuesta de ajuste enviada al cliente. Esperando autorización explícita.'
+              );
+            }
+            return result;
+          }}
+        />
+      )}
+      {hardwareModalOpen && activeTicket && onCloseHardwareFault && (
+        <HardwareFaultCloseModal
+          ticket={activeTicket}
+          onClose={() => setHardwareModalOpen(false)}
+          onConfirm={async (payload) => {
+            const result = await onCloseHardwareFault(payload);
+            if (result.ok) {
+              setReassignToast(
+                result.summary ??
+                  'Cerrado por Fallo de Hardware ($0 auto-void) con Informe Oficial emitido.'
+              );
+            }
+            return result;
+          }}
+        />
+      )}
     </div>
   );
 }
+

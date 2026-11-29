@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowRightLeft,
   CheckCircle2,
   Clock,
   Copy,
@@ -28,6 +29,7 @@ import type {
 } from '../../types/support';
 import {
   canClaimTicket,
+  canReassignOrEscalateTicket,
   deriveTicketPriority,
   formatCategoryForOs,
   getAvailabilityLabel,
@@ -46,8 +48,18 @@ import {
   hasPermission,
   type OrganizationRole,
 } from '../../utils/rbac';
+import {
+  buildRecoveryRoomUrl,
+  formatCountdownMmSs,
+} from '../../utils/reconnectionLogic';
 import { createDirectTeamInvite } from '../../services/technicianApplicationService';
+import { InternalSpecialistRankingCard } from './InternalSpecialistRankingCard';
 import { TechnicianApplicationsPanel } from './TechnicianApplicationsPanel';
+import {
+  TicketReassignModal,
+  type TicketReassignPayload,
+  type TicketReassignResult,
+} from './TicketReassignModal';
 import { lazy, Suspense } from 'react';
 const TechnicianEarningsChart = lazy(() =>
   import('./TechnicianEarningsChart').then((m) => ({
@@ -85,6 +97,9 @@ interface WorkforceDispatchViewProps {
     techName: string,
     techSpecialty: string
   ) => Promise<void>;
+  onReassignTicket?: (
+    payload: TicketReassignPayload
+  ) => Promise<TicketReassignResult>;
   onSettleTechnicianPayouts?: (
     technicianId: string,
     batchReference: string
@@ -141,12 +156,38 @@ export function WorkforceDispatchView({
   onChangeDispatchMode,
   onInviteMember,
   onClaimTicketAtomically,
+  onReassignTicket,
   onSettleTechnicianPayouts,
   onRecordTeamInviteAudit,
 }: WorkforceDispatchViewProps) {
+  const [reassignTicketTarget, setReassignTicketTarget] =
+    useState<SupportTicket | null>(null);
+  const [workforceToast, setWorkforceToast] = useState<string | null>(null);
   const [batchRefByTech, setBatchRefByTech] = useState<Record<string, string>>({});
   const [settlementNotice, setSettlementNotice] = useState<string | null>(null);
-  const nowMs = Date.now();
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+  const [releasingTicketId, setReleasingTicketId] = useState<string | null>(null);
+  const nowMs = nowTickMs;
+  const hasLiveReconnectionTicket = useMemo(
+    () =>
+      tickets.some(
+        (t) =>
+          t.status === 'reconnecting_standby' ||
+          Boolean(
+            t.status === 'in_progress' &&
+              t.diagnostic_snapshot?.priority_return_until &&
+              Date.parse(t.diagnostic_snapshot.priority_return_until) > Date.now()
+          )
+      ),
+    [tickets]
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !hasLiveReconnectionTicket) return;
+    setNowTickMs(Date.now());
+    const id = window.setInterval(() => setNowTickMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasLiveReconnectionTicket]);
   const orgPayouts = useMemo(
     () => payouts.filter((p) => p.organization_id === organization.id),
     [payouts, organization.id]
@@ -661,34 +702,174 @@ export function WorkforceDispatchView({
             </div>
           )}
 
+          {workforceToast && (
+            <div
+              role="status"
+              data-testid="workforce-reassign-toast"
+              className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900"
+            >
+              <span className="flex items-center gap-2 font-medium">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-[#10B981]" aria-hidden="true" />
+                <span>{workforceToast}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setWorkforceToast(null)}
+                aria-label="Cerrar notificación"
+                className="rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
           {claimedTickets.length > 0 && (
             <div className="pt-4 border-t border-[#E5E9F2]">
               <p className="text-xs font-semibold text-[#64748B] mb-3">
                 Solicitudes asignadas recientemente
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {claimedTickets.slice(0, 3).map((t) => (
-                  <div
-                    key={t.id}
-                    className="p-3 rounded-xl border border-[#E5E9F2] bg-white text-xs space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono font-bold text-[#0F172A]">
-                        {t.ticket_code}
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${getStatusBadgeClass(
-                          t.status
-                        )}`}
-                      >
-                        {getTicketStatusLabel(t.status)}
-                      </span>
+                {claimedTickets.slice(0, 6).map((t) => {
+                  const canReassignCard =
+                    Boolean(onReassignTicket) &&
+                    canReassignOrEscalateTicket(t, operatorRole, currentTechId);
+                  const priorityReturnUntil =
+                    t.diagnostic_snapshot?.priority_return_until ?? null;
+                  const isClientReturnedPriority = Boolean(
+                    t.status === 'in_progress' &&
+                      priorityReturnUntil &&
+                      Date.parse(priorityReturnUntil) > nowTickMs
+                  );
+                  return (
+                    <div
+                      key={t.id}
+                      className={`p-3 rounded-xl border bg-white text-xs space-y-2 flex flex-col justify-between ${
+                        isClientReturnedPriority
+                          ? 'border-emerald-400 ring-1 ring-emerald-200'
+                          : t.status === 'reconnecting_standby'
+                            ? 'border-amber-400 bg-amber-50/40'
+                            : 'border-[#E5E9F2]'
+                      }`}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-bold text-[#0F172A]">
+                            {t.ticket_code}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${getStatusBadgeClass(
+                              t.status
+                            )}`}
+                          >
+                            {getTicketStatusLabel(t.status)}
+                          </span>
+                        </div>
+                        <p className="text-[#475569] truncate">
+                          Especialista: <strong>{t.assigned_technician_name}</strong>
+                        </p>
+                        {t.status === 'reconnecting_standby' && (
+                          <div className="flex items-center justify-between gap-1.5 rounded-lg bg-amber-100/80 border border-amber-300 px-2 py-1 text-[10px] font-semibold text-amber-950">
+                            <span>Espera activa</span>
+                            <span className="font-mono tabular-nums">
+                              {formatCountdownMmSs(t.reconnection_deadline_at, nowTickMs).label}
+                            </span>
+                          </div>
+                        )}
+                        {t.status === 'paused_disconnected' && (
+                          <div className="space-y-1 rounded-lg bg-amber-50 border border-amber-200 px-2 py-1.5 text-[10px] text-amber-900">
+                            <p className="font-semibold">
+                              Correo enviado · Especialista libre
+                            </p>
+                            {t.recovery_token && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (typeof window === 'undefined') return;
+                                  const url = buildRecoveryRoomUrl(
+                                    window.location.origin,
+                                    t.ticket_code,
+                                    t.recovery_token!
+                                  );
+                                  try {
+                                    await navigator.clipboard.writeText(url);
+                                  } catch {
+                                    // Ignorar si clipboard no disponible
+                                  }
+                                  setWorkforceToast(
+                                    `Enlace de recuperación copiado para #${t.ticket_code}.`
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
+                              >
+                                <Copy className="w-3 h-3" aria-hidden="true" />
+                                <span>Copiar enlace de recuperación</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {isClientReturnedPriority && (
+                          <div className="rounded-lg bg-emerald-50 border border-emerald-300 px-2 py-1.5 text-[10px] text-emerald-950 space-y-1">
+                            <div className="flex items-center justify-between font-bold">
+                              <span>Cliente regresó</span>
+                              <span className="font-mono tabular-nums">
+                                {formatCountdownMmSs(priorityReturnUntil, nowTickMs).label}
+                              </span>
+                            </div>
+                            {onReassignTicket && (
+                              <button
+                                type="button"
+                                disabled={releasingTicketId === t.id}
+                                data-testid="workforce-release-priority-btn"
+                                onClick={async () => {
+                                  setReleasingTicketId(t.id);
+                                  try {
+                                    const res = await onReassignTicket({
+                                      ticketId: t.id,
+                                      nextTechId: null,
+                                      nextTechName: null,
+                                      nextTechSpecialty: null,
+                                      handoverNotes: `Retorno del cliente en #${t.ticket_code}. Liberado a cola prioritaria con diagnostic_snapshot íntegro: ${String(
+                                        t.diagnostic_snapshot?.ai_diagnosis_summary ??
+                                          t.problem_description
+                                      ).slice(0, 240)}`,
+                                    });
+                                    if (res.ok) {
+                                      setWorkforceToast(
+                                        res.summary ||
+                                          `Ticket #${t.ticket_code} liberado a cola prioritaria.`
+                                      );
+                                    }
+                                  } finally {
+                                    setReleasingTicketId(null);
+                                  }
+                                }}
+                                className="w-full inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md bg-white border border-emerald-300 hover:bg-emerald-100 text-[10px] font-semibold text-emerald-950 cursor-pointer disabled:opacity-60"
+                              >
+                                <ArrowRightLeft className="w-3 h-3 text-[#10B981]" aria-hidden="true" />
+                                <span>
+                                  {releasingTicketId === t.id
+                                    ? 'Liberando...'
+                                    : 'Liberar a cola prioritaria'}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      {canReassignCard && (
+                        <button
+                          type="button"
+                          data-testid="workforce-reassign-ticket-btn"
+                          onClick={() => setReassignTicketTarget(t)}
+                          className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] hover:bg-blue-100/70 text-[11px] font-semibold text-[#1D4ED8] transition-colors cursor-pointer"
+                        >
+                          <ArrowRightLeft className="w-3 h-3" aria-hidden="true" />
+                          <span>Reasignar / Escalar</span>
+                        </button>
+                      )}
                     </div>
-                    <p className="text-[#475569] truncate">
-                      Técnico: <strong>{t.assigned_technician_name}</strong>
-                    </p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1260,10 +1441,17 @@ export function WorkforceDispatchView({
         </div>
       )}
 
-      {/* Panel de Postulantes Técnicos (Fase 2 — Aprobación 1-clic + Gmail) */}
+      {/* Ranking Interno de Especialistas (Solo visible en /dashboard y /admin, nunca público) */}
+      <InternalSpecialistRankingCard
+        members={members}
+        tickets={tickets}
+        defaultLimit={5}
+      />
+
+      {/* Panel de Solicitudes de Ingreso (Red de Especialistas — Revisión KYC + Gmail) */}
       {canReviewApplications && <TechnicianApplicationsPanel />}
 
-      {/* Modal Compacto: Invitar Especialista Directo (salta /postular · enlace 72 h) */}
+      {/* Modal Compacto: Invitar Especialista Directo (salta /red-especialistas · enlace 72 h) */}
       {directModalOpen && canInviteDirectSpecialist && (
         <div
           role="dialog"
@@ -1288,7 +1476,7 @@ export function WorkforceDispatchView({
                     Invitar Especialista Directo
                   </h3>
                   <p className="text-[11px] text-[#64748B]">
-                    Genera un enlace directo de registro válido por 72 h (sin pasar por /postular).
+                    Genera un enlace directo de registro válido por 72 h (sin pasar por /red-especialistas).
                   </p>
                 </div>
               </div>
@@ -1426,6 +1614,25 @@ export function WorkforceDispatchView({
           </div>
         </div>
       )}
+
+      {reassignTicketTarget && onReassignTicket && (
+        <TicketReassignModal
+          ticket={reassignTicketTarget}
+          members={members}
+          onClose={() => setReassignTicketTarget(null)}
+          onConfirm={async (payload) => {
+            const result = await onReassignTicket(payload);
+            if (result.ok) {
+              setWorkforceToast(
+                result.summary ??
+                  'Reasignación registrada con notas de traspaso y sin doble cobro.'
+              );
+            }
+            return result;
+          }}
+        />
+      )}
     </div>
   );
 }
+

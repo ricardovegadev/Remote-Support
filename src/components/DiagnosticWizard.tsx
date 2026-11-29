@@ -20,11 +20,14 @@ import {
   Smartphone,
   Sparkles,
   Terminal,
+  ThumbsDown,
+  ThumbsUp,
   Wifi,
 } from 'lucide-react';
 import { AssistantOrbIcon } from './AssistantOrbIcon';
 import { ScrollReveal } from './ScrollReveal';
 import { runAiReceptionistTriage } from '../services/aiService';
+import { recordAiInteractionFeedback } from '../services/governanceService';
 import type {
   AiAgentConfig,
   IssueCategory,
@@ -33,6 +36,7 @@ import type {
   WizardDraft,
 } from '../types/support';
 import { getConfiguredTierPriceUsd } from '../config/businessConfig';
+import { useCurrency } from '../context/CurrencyContext';
 import { useBusinessConfig } from '../hooks/useBusinessConfig';
 import {
   deriveInitialDiagnosisSummary,
@@ -54,6 +58,11 @@ export interface ExternalTriageTrigger {
   preselectedBillingMode?: 'one_time' | 'pyme_monthly';
 }
 
+export interface TicketCreationTransition {
+  ticketCode: string;
+  openRoom: () => void;
+}
+
 interface DiagnosticWizardProps {
   draft: WizardDraft;
   errors: Record<string, string>;
@@ -62,7 +71,7 @@ interface DiagnosticWizardProps {
   externalTrigger?: ExternalTriageTrigger | null;
   onChangeDraft: (patch: Partial<WizardDraft>) => void;
   onSetErrors: (errors: Record<string, string>) => void;
-  onSubmitTicket: () => Promise<void> | void;
+  onSubmitTicket: () => Promise<TicketCreationTransition | void> | void;
   onOpenLegalDoc?: (tab: LegalDocTab) => void;
   onOpenTicketLookup?: () => void;
 }
@@ -168,23 +177,60 @@ export function DiagnosticWizard({
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [selfSolved, setSelfSolved] = useState(false);
+  const [aiFeedbackSent, setAiFeedbackSent] = useState<
+    'helpful' | 'needs_specialist' | 'self_solved' | null
+  >(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showTierSwitcher, setShowTierSwitcher] = useState(false);
+  const [assistantFocused, setAssistantFocused] = useState(false);
+  const [createdTicketNotice, setCreatedTicketNotice] =
+    useState<TicketCreationTransition | null>(null);
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const chatCardRef = useRef<HTMLDivElement | null>(null);
   const lastTriggerIdRef = useRef<number | null>(null);
+  const focusRingTimerRef = useRef<number | null>(null);
+  const roomRedirectTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (focusRingTimerRef.current !== null) {
+        window.clearTimeout(focusRingTimerRef.current);
+      }
+      if (roomRedirectTimerRef.current !== null) {
+        window.clearTimeout(roomRedirectTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerAssistantFocusHighlight = () => {
+    setAssistantFocused(false);
+    if (focusRingTimerRef.current !== null) {
+      window.clearTimeout(focusRingTimerRef.current);
+    }
+    window.requestAnimationFrame(() => {
+      setAssistantFocused(true);
+      focusRingTimerRef.current = window.setTimeout(() => {
+        setAssistantFocused(false);
+        focusRingTimerRef.current = null;
+      }, 950);
+    });
+  };
 
   const receptionistAgent = aiAgents.find((a) => a.agent_key === 'ai_receptionist');
   const receptionistEnabled = receptionistAgent ? receptionistAgent.is_enabled : true;
 
   const businessConfig = useBusinessConfig();
+  const { formatPrice } = useCurrency();
   const isStage2 = draft.step === 3;
   const activeTier = draft.serviceTier;
   const activePrice =
     getConfiguredTierPriceUsd(activeTier, draft.billingMode, businessConfig) ??
     getServiceTierPriceUsd(activeTier);
   const isPymeMonthly = draft.billingMode === 'pyme_monthly';
+  const localActivePrice = formatPrice(activePrice, {
+    suffix: isPymeMonthly ? '/mes' : '',
+  });
   const currentOs: OperatingSystem = draft.operatingSystem ?? 'Windows';
 
   const scrollToChatCard = () => {
@@ -215,6 +261,7 @@ export function DiagnosticWizard({
     if (!cleanText) return;
 
     setSelfSolved(false);
+    setAiFeedbackSent(null);
     setAiError(null);
     onSetErrors({});
 
@@ -326,13 +373,15 @@ export function DiagnosticWizard({
           : {}),
       });
       scrollToChatCard();
-      window.setTimeout(() => composerRef.current?.focus({ preventScroll: true }), 220);
+      triggerAssistantFocusHighlight();
+      window.setTimeout(() => composerRef.current?.focus({ preventScroll: true }), 260);
       return;
     }
 
     if (externalTrigger.symptom.trim()) {
       setComposerText('');
       scrollToChatCard();
+      triggerAssistantFocusHighlight();
       void executeAiTriage(
         externalTrigger.symptom,
         externalTrigger.category,
@@ -348,6 +397,7 @@ export function DiagnosticWizard({
     setAiQuestionAnswers({});
     setComposerText('');
     setSelfSolved(false);
+    setAiFeedbackSent(null);
     setAiError(null);
     onSetErrors({});
     onChangeDraft({
@@ -439,6 +489,17 @@ export function DiagnosticWizard({
     });
   };
 
+  const handleOpenCreatedRoomNow = () => {
+    if (!createdTicketNotice) return;
+    if (roomRedirectTimerRef.current !== null) {
+      window.clearTimeout(roomRedirectTimerRef.current);
+      roomRedirectTimerRef.current = null;
+    }
+    const { openRoom } = createdTicketNotice;
+    setCreatedTicketNotice(null);
+    openRoom();
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const validation = validateStep3(draft);
@@ -449,7 +510,19 @@ export function DiagnosticWizard({
     onSetErrors({});
     setIsSubmitting(true);
     try {
-      await onSubmitTicket();
+      const transition = await onSubmitTicket();
+      if (transition && transition.ticketCode) {
+        setCreatedTicketNotice(transition);
+        const prefersReduced =
+          typeof window !== 'undefined' &&
+          window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        const delayMs = prefersReduced ? 220 : 950;
+        roomRedirectTimerRef.current = window.setTimeout(() => {
+          roomRedirectTimerRef.current = null;
+          setCreatedTicketNotice(null);
+          transition.openRoom();
+        }, delayMs);
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -492,7 +565,11 @@ export function DiagnosticWizard({
         <div
           ref={chatCardRef}
           data-testid="diagnostic-assistant-card"
-          className="bg-white rounded-3xl shadow-xl shadow-slate-200/60 border border-slate-200/80 overflow-hidden animate-fade-up"
+          className={`bg-white rounded-3xl shadow-xl shadow-slate-200/60 border overflow-hidden transition-colors duration-300 ${
+            assistantFocused
+              ? 'border-[#2563EB]/70 assistant-focus-ring'
+              : 'border-slate-200/80'
+          }`}
         >
             {/* Clean Light Header */}
             <div className="px-5 sm:px-8 py-5 border-b border-slate-100 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -608,7 +685,11 @@ export function DiagnosticWizard({
 
             {/* STAGE 1: Conversational AI Receptionist */}
             {!isStage2 && (
-              <div data-testid="wizard-step-1" className="p-5 sm:p-8 space-y-6">
+              <div
+                key="wizard-stage-1"
+                data-testid="wizard-step-1"
+                className="p-5 sm:p-8 space-y-6 wizard-stage-enter"
+              >
                 {/* Compact OS Selector Strip */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
                   <span className="text-xs font-semibold text-slate-600">
@@ -668,7 +749,11 @@ export function DiagnosticWizard({
                         Plan preseleccionado:{' '}
                         <span className="text-[#1D4ED8]">{activeTier}</span>{' '}
                         <span className="font-mono tabular-nums">
-                          (${activePrice} USD{isPymeMonthly ? '/mes' : ''})
+                          ({localActivePrice.primary}
+                          {localActivePrice.usdReference
+                            ? ` · ${localActivePrice.usdReference}`
+                            : ''}
+                          )
                         </span>
                       </p>
                       <p className="text-slate-600">
@@ -826,7 +911,7 @@ export function DiagnosticWizard({
                       {draft.aiTriage && !aiLoading && (
                         <div
                           data-testid="ai-receptionist-result"
-                          className="rounded-2xl bg-white border border-slate-200/90 p-5 space-y-5 shadow-xs"
+                          className="rounded-2xl bg-white border border-slate-200/90 p-5 space-y-5 shadow-xs wizard-stage-enter"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
                             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
@@ -861,7 +946,22 @@ export function DiagnosticWizard({
                                   </p>
                                   <button
                                     type="button"
-                                    onClick={() => setSelfSolved(true)}
+                                    onClick={() => {
+                                      setSelfSolved(true);
+                                      setAiFeedbackSent('self_solved');
+                                      void recordAiInteractionFeedback({
+                                        category:
+                                          draft.aiTriage?.suggestedCategory ??
+                                          draft.category ??
+                                          'Otro',
+                                        osType: currentOs,
+                                        feedback: 'self_solved',
+                                        source:
+                                          draft.aiTriage?.source === 'fallback'
+                                            ? 'fallback'
+                                            : 'gemini',
+                                      });
+                                    }}
                                     className="text-xs font-semibold text-emerald-800 hover:text-emerald-950 underline underline-offset-2"
                                   >
                                     ¡Me funcionó! Ya quedó resuelto
@@ -984,16 +1084,82 @@ export function DiagnosticWizard({
                                 type="button"
                                 data-testid="escalate-to-step3-button"
                                 onClick={handleEscalateToSpecialist}
-                                className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs sm:text-sm font-semibold shadow-md shadow-blue-600/20 active:scale-[0.99] transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#2563EB]"
+                                className="cta-arrow-shift inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs sm:text-sm font-semibold shadow-md shadow-blue-600/20 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#2563EB]"
                               >
                                 <span>
-                                  Continuar con especialista · ${activePrice} USD
-                                  {isPymeMonthly ? '/mes' : ''}
+                                  Continuar con especialista · {localActivePrice.compact}
                                 </span>
-                                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                                <ArrowRight className="w-4 h-4 cta-arrow-icon" aria-hidden="true" />
                               </button>
                             </div>
                           )}
+
+                          {/* Evaluación Cliente ↔ IA */}
+                          <div
+                            data-testid="ai-feedback-bar"
+                            className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+                          >
+                            <span className="text-slate-600 font-medium">
+                              {aiFeedbackSent === 'helpful'
+                                ? '¡Gracias! Registramos que la orientación IA fue útil.'
+                                : aiFeedbackSent === 'self_solved'
+                                ? '¡Registrado! Caso resuelto con guía gratuita de IA.'
+                                : aiFeedbackSent === 'needs_specialist'
+                                ? 'Entendido, preparamos tu pase prioritario con especialista.'
+                                : '¿Te ayudó esta orientación inicial de la IA?'}
+                            </span>
+                            {!aiFeedbackSent && (
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  data-testid="ai-feedback-helpful-btn"
+                                  onClick={() => {
+                                    setAiFeedbackSent('helpful');
+                                    void recordAiInteractionFeedback({
+                                      category:
+                                        draft.aiTriage?.suggestedCategory ??
+                                        draft.category ??
+                                        'Otro',
+                                      osType: currentOs,
+                                      feedback: 'helpful',
+                                      source:
+                                        draft.aiTriage?.source === 'fallback'
+                                          ? 'fallback'
+                                          : 'gemini',
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-600 hover:text-white text-emerald-800 font-semibold transition-colors cursor-pointer"
+                                >
+                                  <ThumbsUp className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Me ayudó</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="ai-feedback-escalate-btn"
+                                  onClick={() => {
+                                    setAiFeedbackSent('needs_specialist');
+                                    void recordAiInteractionFeedback({
+                                      category:
+                                        draft.aiTriage?.suggestedCategory ??
+                                        draft.category ??
+                                        'Otro',
+                                      osType: currentOs,
+                                      feedback: 'needs_specialist',
+                                      source:
+                                        draft.aiTriage?.source === 'fallback'
+                                          ? 'fallback'
+                                          : 'gemini',
+                                    });
+                                    handleEscalateToSpecialist();
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-[#2563EB] hover:text-[#2563EB] text-slate-700 font-semibold transition-colors cursor-pointer"
+                                >
+                                  <ThumbsDown className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Necesito especialista</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -1078,11 +1244,55 @@ export function DiagnosticWizard({
             )}
 
             {/* STAGE 2: Transparent Fixed-Rate Proposal, +18 Verification & Ticket Creation */}
-            {isStage2 && (
+            {isStage2 && createdTicketNotice && (
+              <div
+                key="wizard-stage-confirmed"
+                role="status"
+                aria-live="polite"
+                data-testid="wizard-ticket-confirmation"
+                className="p-8 sm:p-12 text-center space-y-5 wizard-stage-enter"
+              >
+                <div className="w-16 h-16 mx-auto rounded-2xl bg-emerald-50 border border-emerald-200 text-[#10B981] flex items-center justify-center shadow-sm animate-scale-up-check">
+                  <CheckCircle2 className="w-9 h-9" aria-hidden="true" />
+                </div>
+                <div className="space-y-2 max-w-md mx-auto">
+                  <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
+                    Ticket emitido correctamente
+                  </p>
+                  <h3 className="text-xl sm:text-2xl font-bold text-[#0B192C]">
+                    ¡Listo! Ticket{' '}
+                    <span className="font-mono text-[#2563EB]">
+                      {createdTicketNotice.ticketCode}
+                    </span>{' '}
+                    creado
+                  </h3>
+                  <p className="text-sm text-slate-600">
+                    Abriendo tu Sala de Conexión cifrada para iniciar la asistencia...
+                  </p>
+                </div>
+                <div className="flex items-center justify-center gap-3 pt-1">
+                  <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-500">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2563EB]" aria-hidden="true" />
+                    Preparando sala segura
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleOpenCreatedRoomNow}
+                    className="cta-arrow-shift inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B1528] hover:bg-[#132544] text-white text-xs font-semibold transition-colors"
+                  >
+                    <span>Abrir sala ahora</span>
+                    <ArrowRight className="w-3.5 h-3.5 cta-arrow-icon" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {isStage2 && !createdTicketNotice && (
               <form
+                key="wizard-stage-2"
                 onSubmit={handleSubmit}
                 data-testid="wizard-step-3"
-                className="p-5 sm:p-8 space-y-6"
+                className="p-5 sm:p-8 space-y-6 wizard-stage-enter"
                 noValidate
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1134,12 +1344,14 @@ export function DiagnosticWizard({
                       </p>
                       <div className="flex items-baseline md:justify-end gap-2 mt-0.5">
                         <span className="font-display tabular-nums text-2xl font-bold text-[#0B192C]">
-                          ${activePrice}
-                          <span className="text-xs font-sans font-semibold text-slate-600">
-                            {isPymeMonthly ? ' USD/mes' : ' USD'}
-                          </span>
+                          {localActivePrice.primary}
                         </span>
                       </div>
+                      {localActivePrice.usdReference && (
+                        <p className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
+                          {localActivePrice.usdReference} · cobro oficial USD
+                        </p>
+                      )}
                       <p className="text-[11px] font-semibold text-slate-600 mt-0.5">
                         Pago seguro · consulta términos y política de reembolso
                       </p>
@@ -1160,12 +1372,12 @@ export function DiagnosticWizard({
                     >
                       {showTierSwitcher
                         ? 'Ocultar niveles y planes Pyme'
-                        : `Cambiar nivel o ver planes Pyme (${businessConfig.pymePlans.map((p) => `$${p.priceUsd}`).join(' / ')})`}
+                        : `Cambiar nivel o ver planes Pyme (${businessConfig.pymePlans.map((p) => formatPrice(p.priceUsd).compact).join(' / ')})`}
                     </button>
                   </div>
 
                   {showTierSwitcher && (
-                    <div className="pt-2 space-y-3">
+                    <div className="pt-2 space-y-3 wizard-stage-enter">
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         {businessConfig.serviceTiers.map((tierOpt) => {
                           const selected =
@@ -1187,9 +1399,14 @@ export function DiagnosticWizard({
                                   {tierLabel}
                                 </span>
                                 <span className="tabular-nums text-sm font-bold text-[#2563EB]">
-                                  ${tierOpt.priceUsd} USD
+                                  {formatPrice(tierOpt.priceUsd).compact}
                                 </span>
                               </div>
+                              {formatPrice(tierOpt.priceUsd).usdReference && (
+                                <p className="text-[10px] font-mono tabular-nums text-slate-500 mt-0.5">
+                                  {formatPrice(tierOpt.priceUsd).usdReference}
+                                </p>
+                              )}
                               <p className="text-[11px] text-slate-600 mt-1 leading-snug">
                                 {tierOpt.summary}
                               </p>
@@ -1202,6 +1419,7 @@ export function DiagnosticWizard({
                         {businessConfig.pymePlans.map((pyme) => {
                           const selected =
                             isPymeMonthly && draft.serviceTier === pyme.serviceTier;
+                          const localPymePrice = formatPrice(pyme.priceUsd, { suffix: '/mes' });
                           return (
                             <button
                               key={pyme.id}
@@ -1216,9 +1434,18 @@ export function DiagnosticWizard({
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-xs font-bold">{pyme.name}</span>
                                 <span className="tabular-nums text-sm font-bold">
-                                  ${pyme.priceUsd}/mes
+                                  {localPymePrice.compact}
                                 </span>
                               </div>
+                              {localPymePrice.usdReference && (
+                                <p
+                                  className={`text-[10px] font-mono tabular-nums mt-0.5 ${
+                                    selected ? 'text-slate-300' : 'text-slate-500'
+                                  }`}
+                                >
+                                  {localPymePrice.usdReference}
+                                </p>
+                              )}
                               <p
                                 className={`text-[11px] mt-1 ${
                                   selected ? 'text-slate-300' : 'text-slate-600'
@@ -1424,7 +1651,7 @@ export function DiagnosticWizard({
                   <button
                     type="submit"
                     disabled={isSubmitting}
-                    className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-sm font-semibold shadow-lg shadow-blue-600/20 active:scale-[0.99] transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#2563EB]"
+                    className="cta-arrow-shift inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-sm font-semibold shadow-lg shadow-blue-600/20 active:scale-[0.98] transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#2563EB]"
                   >
                     {isSubmitting ? (
                       <>
@@ -1434,7 +1661,7 @@ export function DiagnosticWizard({
                     ) : (
                       <>
                         <span>Generar Ticket y Abrir Sala Segura</span>
-                        <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                        <ArrowRight className="w-4 h-4 cta-arrow-icon" aria-hidden="true" />
                       </>
                     )}
                   </button>

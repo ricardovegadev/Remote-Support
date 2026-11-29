@@ -10,7 +10,7 @@ import type {
   WorkModality,
 } from '../types/support';
 
-async function buildOperatorAuthHeaders(): Promise<Record<string, string>> {
+export async function buildOperatorAuthHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   try {
     const supabase = getSupabaseClient();
@@ -59,7 +59,7 @@ export async function submitTechnicianApplicationToServer(
         application,
         error:
           payload.error ||
-          'No se pudo registrar tu postulación en el servidor. Intenta nuevamente.',
+          'No se pudo registrar tu solicitud de ingreso en el servidor. Intenta nuevamente.',
       };
     }
     const merged: TechnicianApplication = {
@@ -78,7 +78,7 @@ export async function submitTechnicianApplicationToServer(
       persistedRemotely: false,
       application,
       error:
-        'Error de conexión al enviar tu postulación. Verifica tu internet e intenta nuevamente.',
+        'Error de conexión al enviar tu solicitud de ingreso. Verifica tu internet e intenta nuevamente.',
     };
   }
 }
@@ -135,7 +135,11 @@ export async function fetchTechnicianApplicationsForAdmin(): Promise<{
 export async function decideTechnicianApplication(
   application: TechnicianApplication,
   decision: 'approved' | 'rejected',
-  reviewerNotes?: string
+  reviewerNotes?: string,
+  options?: {
+    approvedSpecialties?: TechnicianSpecialty[];
+    kycHumanVerified?: boolean;
+  }
 ): Promise<{
   ok: boolean;
   application: TechnicianApplication;
@@ -150,7 +154,12 @@ export async function decideTechnicianApplication(
       {
         method: 'POST',
         headers,
-        body: JSON.stringify({ decision, reviewerNotes }),
+        body: JSON.stringify({
+          decision,
+          reviewerNotes,
+          approvedSpecialties: options?.approvedSpecialties,
+          kycHumanVerified: options?.kycHumanVerified,
+        }),
       }
     );
     const data = (await res.json().catch(() => ({}))) as {
@@ -165,6 +174,14 @@ export async function decideTechnicianApplication(
         ...application,
         ...(data.application ?? {}),
         status: decision,
+        approved_specialties:
+          options?.approvedSpecialties ??
+          data.application?.approved_specialties ??
+          application.approved_specialties,
+        kyc_human_verified:
+          options?.kycHumanVerified ??
+          data.application?.kyc_human_verified ??
+          application.kyc_human_verified,
         email_delivery_status: data.emailDeliveryStatus ?? 'sent',
         debug_register_url: data.debugRegisterUrl,
       };

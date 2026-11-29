@@ -5,19 +5,28 @@ import {
   ArrowRight,
   Award,
   Briefcase,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
+  FileBadge2,
   FileSignature,
+  IdCard,
   Lock,
   Mail,
   ShieldCheck,
   Sparkles,
+  Upload,
   UserCheck,
   Wrench,
+  X,
 } from 'lucide-react';
+import { uploadKycDocumentToStorage } from '../services/supportAdapter';
 import { submitTechnicianApplicationToServer } from '../services/technicianApplicationService';
 import type {
+  IdentityDocumentType,
+  KycFileReference,
+  SpecialistLanguage,
   TechnicianApplication,
   TechnicianSpecialty,
   WorkModality,
@@ -27,6 +36,15 @@ import {
   TECHNICIAN_ASSESSMENT_QUESTIONS,
 } from '../utils/techEvaluation';
 import { useBusinessConfig } from '../hooks/useBusinessConfig';
+import {
+  findSpecialistCountry,
+  formatKycFileSize,
+  IDENTITY_DOCUMENT_OPTIONS,
+  KYC_MAX_CERTIFICATIONS,
+  MAIN_IANA_TIMEZONES,
+  SPECIALIST_COUNTRIES,
+  SPECIALIST_LANGUAGE_OPTIONS,
+} from '../utils/kycValidation';
 import {
   ADULT_RESTRICTION_ERROR,
   calculateAgeFromBirthDate,
@@ -55,7 +73,7 @@ const SPECIALTY_OPTIONS: TechnicianSpecialty[] = [
 
 const STEPS: Array<{ step: ApplyStep; label: string; shortLabel: string }> = [
   { step: 1, label: 'Beneficios y Comisiones', shortLabel: 'Beneficios' },
-  { step: 2, label: 'Perfil Técnico (+18)', shortLabel: 'Perfil' },
+  { step: 2, label: 'Perfil del Especialista (+18)', shortLabel: 'Perfil' },
   { step: 3, label: 'Firma NDA Interno', shortLabel: 'NDA Interno' },
   { step: 4, label: 'Evaluación (15 min)', shortLabel: 'Evaluación' },
 ];
@@ -86,25 +104,44 @@ export function TechnicianApplyView({
 }: TechnicianApplyViewProps) {
   const businessConfig = useBusinessConfig();
   const [step, setStep] = useState<ApplyStep>(1);
+  const [draftApplicationId] = useState<string>(() => generateUuid());
 
-  // Step 2: Profile fields
+  // Step 2: Compact Identity & KYC Profile fields
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
-  const [country, setCountry] = useState('');
+  const [country, setCountry] = useState('Ecuador');
+  const [phoneLocal, setPhoneLocal] = useState('');
   const [timezone, setTimezone] = useState(() => {
     try {
-      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Guayaquil';
+      const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (detected && MAIN_IANA_TIMEZONES.some((z) => z.value === detected)) {
+        return detected;
+      }
+      return 'America/Guayaquil';
     } catch {
       return 'America/Guayaquil';
     }
   });
   const [birthDate, setBirthDate] = useState('');
+  const [documentType, setDocumentType] =
+    useState<IdentityDocumentType>('cedula_dni');
+  const [documentNumber, setDocumentNumber] = useState('');
   const [modality, setModality] = useState<WorkModality>('half_time');
+  const [languages, setLanguages] = useState<SpecialistLanguage[]>(['ES']);
   const [specialties, setSpecialties] = useState<TechnicianSpecialty[]>([
     'Windows & BSOD',
   ]);
-  const [certifications, setCertifications] = useState('');
+  const [idDocumentRef, setIdDocumentRef] = useState<KycFileReference | null>(null);
+  const [kycSelfieRef, setKycSelfieRef] = useState<KycFileReference | null>(null);
+  const [certificationFiles, setCertificationFiles] = useState<KycFileReference[]>([]);
+  const [uploadingKind, setUploadingKind] = useState<
+    'id_document' | 'kyc_selfie' | 'certification' | null
+  >(null);
   const [profileErrors, setProfileErrors] = useState<Record<string, string>>({});
+
+  const idInputRef = useRef<HTMLInputElement | null>(null);
+  const selfieInputRef = useRef<HTMLInputElement | null>(null);
+  const certInputRef = useRef<HTMLInputElement | null>(null);
 
   // Step 3: Internal NDA
   const [ndaAccepted, setNdaAccepted] = useState(false);
@@ -128,6 +165,10 @@ export function TechnicianApplyView({
   secondsLeftRef.current = secondsLeft;
 
   const maxBirthDate = useMemo(() => getAdultMaxBirthDate(), []);
+  const selectedCountryOption = useMemo(
+    () => findSpecialistCountry(country) ?? SPECIALIST_COUNTRIES[0],
+    [country]
+  );
 
   const answeredCount = useMemo(
     () =>
@@ -137,16 +178,102 @@ export function TechnicianApplyView({
     [answers]
   );
 
+  const clearFieldError = (field: string) => {
+    setProfileErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
+
+  const handleCountryChange = (nextCountryName: string) => {
+    setCountry(nextCountryName);
+    clearFieldError('country');
+    const matched = findSpecialistCountry(nextCountryName);
+    if (matched) {
+      setTimezone(matched.defaultTimezone);
+      clearFieldError('timezone');
+    }
+  };
+
+  const handleBirthDateChange = (nextDate: string) => {
+    setBirthDate(nextDate);
+    if (!nextDate) {
+      clearFieldError('birthDate');
+      return;
+    }
+    const age = calculateAgeFromBirthDate(nextDate);
+    if (age !== null && age < 18) {
+      setProfileErrors((prev) => ({
+        ...prev,
+        birthDate: ADULT_RESTRICTION_ERROR,
+      }));
+    } else {
+      clearFieldError('birthDate');
+    }
+  };
+
+  const toggleLanguage = (lang: SpecialistLanguage) => {
+    setLanguages((prev) => {
+      if (prev.includes(lang)) {
+        return prev.length > 1 ? prev.filter((item) => item !== lang) : prev;
+      }
+      return [...prev, lang];
+    });
+  };
+
   const toggleSpecialty = (item: TechnicianSpecialty) => {
     setSpecialties((prev) =>
       prev.includes(item) ? prev.filter((s) => s !== item) : [...prev, item]
     );
-    setProfileErrors((prev) => {
-      if (!prev.specialties) return prev;
-      const next = { ...prev };
-      delete next.specialties;
-      return next;
-    });
+    clearFieldError('specialties');
+  };
+
+  const handleKycFileSelect = async (
+    kind: 'id_document' | 'kyc_selfie' | 'certification',
+    fileList: FileList | null
+  ) => {
+    const file = fileList?.[0];
+    if (!file) return;
+    if (
+      kind === 'certification' &&
+      certificationFiles.length >= KYC_MAX_CERTIFICATIONS
+    ) {
+      setProfileErrors((prev) => ({
+        ...prev,
+        certification: `Máximo ${KYC_MAX_CERTIFICATIONS} certificaciones permitidas.`,
+      }));
+      return;
+    }
+
+    setUploadingKind(kind);
+    clearFieldError(kind);
+    try {
+      const result = await uploadKycDocumentToStorage(
+        file,
+        kind,
+        draftApplicationId
+      );
+      if (!result.ok || !result.reference) {
+        setProfileErrors((prev) => ({
+          ...prev,
+          [kind]: result.error || 'Archivo no válido.',
+        }));
+        return;
+      }
+      if (kind === 'id_document') {
+        setIdDocumentRef(result.reference);
+      } else if (kind === 'kyc_selfie') {
+        setKycSelfieRef(result.reference);
+      } else {
+        setCertificationFiles((prev) =>
+          [...prev, result.reference!].slice(0, KYC_MAX_CERTIFICATIONS)
+        );
+      }
+    } finally {
+      setUploadingKind(null);
+    }
   };
 
   const handleContinueToNda = () => {
@@ -155,24 +282,35 @@ export function TechnicianApplyView({
       errors.fullName = 'Ingresa tu nombre y apellido completos.';
     }
     if (!isValidEmail(email)) {
-      errors.email =
-        'Ingresa un correo electrónico válido (donde recibirás el resultado).';
+      errors.email = 'Ingresa un correo electrónico válido.';
+    }
+    const cleanPhoneDigits = phoneLocal.replace(/[^\d]/g, '');
+    if (cleanPhoneDigits.length < 7) {
+      errors.phone = 'Ingresa un teléfono / WhatsApp válido.';
     }
     if (country.trim().length < 2) {
-      errors.country = 'Indica tu país de residencia.';
+      errors.country = 'Selecciona tu país.';
     }
     if (timezone.trim().length < 2) {
-      errors.timezone = 'Indica tu zona horaria de operación.';
+      errors.timezone = 'Selecciona tu zona horaria.';
     }
     const age = calculateAgeFromBirthDate(birthDate);
     if (age === null) {
-      errors.birthDate =
-        'Ingresa una fecha de nacimiento válida para verificar mayoría de edad (+18).';
+      errors.birthDate = 'Ingresa tu fecha de nacimiento (+18).';
     } else if (age < 18) {
       errors.birthDate = ADULT_RESTRICTION_ERROR;
     }
+    if (documentNumber.trim().length < 5) {
+      errors.documentNumber = 'Ingresa tu número de documento oficial.';
+    }
     if (specialties.length === 0) {
       errors.specialties = 'Selecciona al menos una especialidad técnica.';
+    }
+    if (!idDocumentRef) {
+      errors.id_document = 'Adjunta tu documento de identidad (máx. 4 MB).';
+    }
+    if (!kycSelfieRef) {
+      errors.kyc_selfie = 'Adjunta tu selfie sosteniendo el documento.';
     }
 
     setProfileErrors(errors);
@@ -225,18 +363,28 @@ export function TechnicianApplyView({
         Math.max(1, ASSESSMENT_DURATION_SECONDS - secondsLeftRef.current)
       );
       const nowIso = new Date().toISOString();
+      const formattedPhone = phoneLocal.trim()
+        ? `${selectedCountryOption.dialCode} ${phoneLocal.trim()}`
+        : '';
 
       const application: TechnicianApplication = {
-        id: generateUuid(),
+        id: draftApplicationId,
         full_name: fullName.trim(),
         email: email.trim().toLowerCase(),
+        phone: formattedPhone,
         country: country.trim(),
         timezone: timezone.trim(),
         birth_date: birthDate,
         is_adult_verified: true,
+        document_type: documentType,
+        document_number: documentNumber.trim(),
+        id_document_ref: idDocumentRef,
+        kyc_selfie_ref: kycSelfieRef,
+        certification_files: certificationFiles,
+        languages,
         modality,
         specialties,
-        certifications: certifications.trim(),
+        certifications: certificationFiles.map((f) => f.file_name).join(', '),
         nda_accepted: true,
         nda_version: NDA_TECH_VERSION,
         nda_signed_name: ndaSignedName.trim(),
@@ -258,7 +406,7 @@ export function TechnicianApplyView({
         hasSubmittedRef.current = false;
         setAssessmentNotice(
           result.error ||
-            'No se pudo enviar tu postulación al servidor. Intenta nuevamente.'
+            'No se pudo enviar tu solicitud de ingreso al servidor. Intenta nuevamente.'
         );
         return;
       }
@@ -269,13 +417,21 @@ export function TechnicianApplyView({
     },
     [
       birthDate,
-      certifications,
+      certificationFiles,
       country,
+      documentNumber,
+      documentType,
+      draftApplicationId,
       email,
       fullName,
+      idDocumentRef,
+      kycSelfieRef,
+      languages,
       modality,
       ndaAcceptedAt,
       ndaSignedName,
+      phoneLocal,
+      selectedCountryOption.dialCode,
       specialties,
       timezone,
     ]
@@ -312,14 +468,22 @@ export function TechnicianApplyView({
       ? 'bg-amber-50 border-amber-200 text-amber-900'
       : 'bg-blue-50 border-blue-200 text-[#1D4ED8]';
 
+  const isCompactProfileStep = step === 2 && !submittedApplication;
+
   return (
     <section
       data-testid="technician-apply-view"
-      className="py-8 sm:py-12 bg-[#F8FAFC] min-h-[calc(100vh-12rem)]"
+      className={`${
+        isCompactProfileStep ? 'py-3 sm:py-4' : 'py-8 sm:py-12'
+      } bg-[#F8FAFC] min-h-[calc(100vh-12rem)]`}
     >
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+      <div
+        className={`max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 ${
+          isCompactProfileStep ? 'space-y-3' : 'space-y-6'
+        }`}
+      >
         {/* Top bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
             onClick={onReturnHome}
@@ -332,14 +496,14 @@ export function TechnicianApplyView({
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-slate-200 text-xs text-slate-600 shadow-xs">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
             <span>
-              <span className="font-mono">/postular</span> · Red de Especialistas
+              <span className="font-mono">/red-especialistas</span> · Incorporación Técnica
             </span>
           </span>
         </div>
 
         {/* 4-Step Progress Stepper */}
         {!submittedApplication && (
-          <nav aria-label="Progreso de postulación">
+          <nav aria-label="Progreso de incorporación técnica">
             <ol className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {STEPS.map((item) => {
                 const isActive = step === item.step;
@@ -348,7 +512,9 @@ export function TechnicianApplyView({
                   <li
                     key={item.step}
                     aria-current={isActive ? 'step' : undefined}
-                    className={`rounded-xl px-3 py-2.5 border text-xs flex items-center gap-2.5 transition-colors ${
+                    className={`rounded-xl px-3 ${
+                      isCompactProfileStep ? 'py-1.5' : 'py-2.5'
+                    } border text-xs flex items-center gap-2 transition-colors ${
                       isActive
                         ? 'bg-[#0B192C] text-white border-[#0B192C] shadow-sm'
                         : isDone
@@ -357,7 +523,7 @@ export function TechnicianApplyView({
                     }`}
                   >
                     <span
-                      className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] tabular-nums font-bold shrink-0 ${
+                      className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] tabular-nums font-bold shrink-0 ${
                         isActive
                           ? 'bg-[#2563EB] text-white'
                           : isDone
@@ -617,7 +783,7 @@ export function TechnicianApplyView({
                   }}
                   className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold shadow-md shadow-blue-600/20 active:scale-[0.99] transition-all"
                 >
-                  <span>Comenzar postulación</span>
+                  <span>Unirte a la red</span>
                   <ArrowRight className="w-4 h-4" aria-hidden="true" />
                 </button>
               </div>
@@ -625,27 +791,35 @@ export function TechnicianApplyView({
           </div>
         )}
 
-        {/* STEP 2: Applicant Profile (+18, modality, specialties) */}
+        {/* STEP 2: Compact 1-Screen Specialist Identity & KYC Form */}
         {step === 2 && !submittedApplication && (
-          <div className="bg-white rounded-3xl shadow-xl shadow-slate-200/60 border border-slate-200/80 p-6 sm:p-8 space-y-6 animate-fade-up">
-            <div>
-              <p className="text-xs font-semibold text-emerald-700 tracking-wide">
-                Paso 2 de 4 · Datos del postulante
-              </p>
-              <h2 className="text-xl sm:text-2xl font-bold text-[#0B192C] mt-0.5">
-                Completa tu perfil técnico (+18 años)
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-600 mt-1">
-                Usaremos tu correo electrónico para notificarte el resultado de la revisión
-                y enviarte tu enlace de activación si eres aprobado.
-              </p>
+          <div
+            data-testid="specialist-profile-kyc-card"
+            className="bg-white rounded-2xl shadow-lg shadow-slate-200/60 border border-slate-200/80 p-4 sm:p-5 space-y-3 animate-fade-up"
+          >
+            {/* Compact Header */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <div>
+                <p className="text-[11px] font-semibold text-emerald-700 tracking-wide">
+                  Paso 2 de 4 · Perfil del Especialista & Verificación KYC (+18)
+                </p>
+                <h2 className="text-lg sm:text-xl font-bold text-[#0B192C] leading-tight">
+                  Identidad, disponibilidad y documentación oficial
+                </h2>
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200/80 text-[11px] font-medium text-[#1D4ED8]">
+                <IdCard className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Validación KYC requerida</span>
+              </span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Compact 3-Column Grid (Rows 1–3) */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
+              {/* Row 1, Col 1: Nombre completo */}
               <div>
                 <label
                   htmlFor="tech-full-name"
-                  className="block text-xs font-semibold text-[#0B192C] mb-1.5"
+                  className="block text-[11px] font-semibold text-[#0B192C] mb-1"
                 >
                   Nombre completo *
                 </label>
@@ -655,24 +829,23 @@ export function TechnicianApplyView({
                   value={fullName}
                   onChange={(e) => {
                     setFullName(e.target.value);
-                    if (profileErrors.fullName) {
-                      setProfileErrors((prev) => ({ ...prev, fullName: '' }));
-                    }
+                    clearFieldError('fullName');
                   }}
                   placeholder="Ej. Carlos Mendoza Herrera"
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base sm:text-sm text-[#0B192C] bg-white focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
+                  className="w-full h-9 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-[#0B192C] focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20"
                 />
                 {profileErrors.fullName && (
-                  <p role="alert" className="text-xs text-red-700 mt-1">
+                  <p role="alert" className="text-[11px] text-red-700 mt-0.5 leading-tight">
                     {profileErrors.fullName}
                   </p>
                 )}
               </div>
 
+              {/* Row 1, Col 2: Correo electrónico */}
               <div>
                 <label
                   htmlFor="tech-email"
-                  className="block text-xs font-semibold text-[#0B192C] mb-1.5"
+                  className="block text-[11px] font-semibold text-[#0B192C] mb-1"
                 >
                   Correo electrónico *
                 </label>
@@ -682,155 +855,259 @@ export function TechnicianApplyView({
                   value={email}
                   onChange={(e) => {
                     setEmail(e.target.value);
-                    if (profileErrors.email) {
-                      setProfileErrors((prev) => ({ ...prev, email: '' }));
-                    }
+                    clearFieldError('email');
                   }}
-                  placeholder="tu.nombre@gmail.com"
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base sm:text-sm text-[#0B192C] bg-white focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
+                  placeholder="tu.nombre@dominio.com"
+                  className="w-full h-9 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-[#0B192C] focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20"
                 />
                 {profileErrors.email && (
-                  <p role="alert" className="text-xs text-red-700 mt-1">
+                  <p role="alert" className="text-[11px] text-red-700 mt-0.5 leading-tight">
                     {profileErrors.email}
                   </p>
                 )}
               </div>
 
+              {/* Row 1, Col 3: Teléfono / WhatsApp con prefijo automático */}
+              <div>
+                <label
+                  htmlFor="tech-phone"
+                  className="block text-[11px] font-semibold text-[#0B192C] mb-1"
+                >
+                  Número de contacto / WhatsApp *
+                </label>
+                <div className="flex items-center h-9 sm:h-10 rounded-xl border border-slate-200 bg-white overflow-hidden focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-500/20">
+                  <span
+                    data-testid="tech-phone-prefix"
+                    className="h-full inline-flex items-center px-2.5 bg-slate-50 border-r border-slate-200 text-xs font-mono font-semibold text-slate-700 shrink-0"
+                  >
+                    {selectedCountryOption.dialCode}
+                  </span>
+                  <input
+                    id="tech-phone"
+                    type="tel"
+                    inputMode="tel"
+                    value={phoneLocal}
+                    onChange={(e) => {
+                      setPhoneLocal(e.target.value);
+                      clearFieldError('phone');
+                    }}
+                    placeholder="99 123 4567"
+                    className="w-full h-full px-2.5 text-sm font-mono text-[#0B192C] bg-transparent border-0 focus:outline-none"
+                  />
+                </div>
+                {profileErrors.phone && (
+                  <p role="alert" className="text-[11px] text-red-700 mt-0.5 leading-tight">
+                    {profileErrors.phone}
+                  </p>
+                )}
+              </div>
+
+              {/* Row 2, Col 1: Selector de País */}
               <div>
                 <label
                   htmlFor="tech-country"
-                  className="block text-xs font-semibold text-[#0B192C] mb-1.5"
+                  className="block text-[11px] font-semibold text-[#0B192C] mb-1"
                 >
                   País de residencia *
                 </label>
-                <input
+                <select
                   id="tech-country"
-                  type="text"
                   value={country}
-                  onChange={(e) => {
-                    setCountry(e.target.value);
-                    if (profileErrors.country) {
-                      setProfileErrors((prev) => ({ ...prev, country: '' }));
-                    }
-                  }}
-                  placeholder="Ej. Ecuador, México, Colombia, España"
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base sm:text-sm text-[#0B192C] bg-white focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
-                />
+                  onChange={(e) => handleCountryChange(e.target.value)}
+                  className="w-full h-9 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-[#0B192C] focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20"
+                >
+                  {SPECIALIST_COUNTRIES.map((item) => (
+                    <option key={item.code} value={item.name}>
+                      {item.name} ({item.dialCode})
+                    </option>
+                  ))}
+                </select>
                 {profileErrors.country && (
-                  <p role="alert" className="text-xs text-red-700 mt-1">
+                  <p role="alert" className="text-[11px] text-red-700 mt-0.5 leading-tight">
                     {profileErrors.country}
                   </p>
                 )}
               </div>
 
+              {/* Row 2, Col 2: Selector de Zona Horaria */}
               <div>
                 <label
                   htmlFor="tech-timezone"
-                  className="block text-xs font-semibold text-[#0B192C] mb-1.5"
+                  className="block text-[11px] font-semibold text-[#0B192C] mb-1"
                 >
                   Zona horaria *
                 </label>
-                <input
+                <select
                   id="tech-timezone"
-                  type="text"
                   value={timezone}
                   onChange={(e) => {
                     setTimezone(e.target.value);
-                    if (profileErrors.timezone) {
-                      setProfileErrors((prev) => ({ ...prev, timezone: '' }));
-                    }
+                    clearFieldError('timezone');
                   }}
-                  placeholder="Ej. America/Guayaquil (UTC-5)"
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base sm:text-sm text-[#0B192C] bg-white focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
-                />
+                  className="w-full h-9 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-[#0B192C] focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20"
+                >
+                  {MAIN_IANA_TIMEZONES.map((tz) => (
+                    <option key={tz.value} value={tz.value}>
+                      {tz.label}
+                    </option>
+                  ))}
+                </select>
                 {profileErrors.timezone && (
-                  <p role="alert" className="text-xs text-red-700 mt-1">
+                  <p role="alert" className="text-[11px] text-red-700 mt-0.5 leading-tight">
                     {profileErrors.timezone}
                   </p>
                 )}
               </div>
 
+              {/* Row 2, Col 3: Fecha de Nacimiento (+18 obligatorio) */}
               <div>
                 <label
                   htmlFor="tech-birth-date"
-                  className="block text-xs font-semibold text-[#0B192C] mb-1.5"
+                  className="block text-[11px] font-semibold text-[#0B192C] mb-1"
                 >
-                  Fecha de nacimiento (+18 años obligatorio) *
+                  Fecha de nacimiento (+18 obligatorio) *
                 </label>
                 <input
                   id="tech-birth-date"
                   type="date"
                   max={maxBirthDate}
                   value={birthDate}
-                  onChange={(e) => {
-                    setBirthDate(e.target.value);
-                    if (profileErrors.birthDate) {
-                      setProfileErrors((prev) => ({ ...prev, birthDate: '' }));
-                    }
-                  }}
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base sm:text-sm text-[#0B192C] bg-white focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
+                  onChange={(e) => handleBirthDateChange(e.target.value)}
+                  className="w-full h-9 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-[#0B192C] focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20"
                 />
                 {profileErrors.birthDate && (
-                  <p role="alert" className="text-xs text-red-700 mt-1">
+                  <p role="alert" className="text-[11px] text-red-700 mt-0.5 leading-tight">
                     {profileErrors.birthDate}
                   </p>
                 )}
               </div>
 
+              {/* Row 3, Col 1: Tipo de Documento */}
               <div>
-                <span className="block text-xs font-semibold text-[#0B192C] mb-1.5">
-                  Disponibilidad independiente bajo demanda *
-                </span>
-                <div
-                  role="radiogroup"
-                  aria-label="Disponibilidad independiente bajo demanda"
-                  className="grid grid-cols-2 gap-2.5"
+                <label
+                  htmlFor="tech-doc-type"
+                  className="block text-[11px] font-semibold text-[#0B192C] mb-1"
                 >
-                  {(
-                    [
-                      {
-                        id: 'half_time',
-                        title: 'Disponibilidad parcial',
-                        subtitle: 'Bloques flexibles bajo demanda',
-                      },
-                      {
-                        id: 'full_time',
-                        title: 'Disponibilidad amplia',
-                        subtitle: 'Mayor cobertura autónoma',
-                      },
-                    ] as const
-                  ).map((option) => {
-                    const selected = modality === option.id;
-                    return (
-                      <button
-                        key={option.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        onClick={() => setModality(option.id)}
-                        className={`rounded-xl border px-3.5 py-2.5 text-left transition-all ${
-                          selected
-                            ? 'border-[#2563EB] bg-blue-50/70 text-[#0B192C] ring-1 ring-[#2563EB]'
-                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                        }`}
-                      >
-                        <span className="block text-xs font-bold">{option.title}</span>
-                        <span className="block text-[11px] text-slate-600">
-                          {option.subtitle}
-                        </span>
-                      </button>
-                    );
-                  })}
+                  Tipo de documento *
+                </label>
+                <select
+                  id="tech-doc-type"
+                  value={documentType}
+                  onChange={(e) =>
+                    setDocumentType(e.target.value as IdentityDocumentType)
+                  }
+                  className="w-full h-9 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-[#0B192C] focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20"
+                >
+                  {IDENTITY_DOCUMENT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Row 3, Col 2: Número de Documento */}
+              <div>
+                <label
+                  htmlFor="tech-doc-number"
+                  className="block text-[11px] font-semibold text-[#0B192C] mb-1"
+                >
+                  Número de documento *
+                </label>
+                <input
+                  id="tech-doc-number"
+                  type="text"
+                  maxLength={40}
+                  value={documentNumber}
+                  onChange={(e) => {
+                    setDocumentNumber(e.target.value);
+                    clearFieldError('documentNumber');
+                  }}
+                  placeholder={
+                    documentType === 'passport'
+                      ? 'Ej. A12345678'
+                      : 'Ej. 0912345678'
+                  }
+                  className="w-full h-9 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm font-mono text-[#0B192C] focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20"
+                />
+                {profileErrors.documentNumber && (
+                  <p role="alert" className="text-[11px] text-red-700 mt-0.5 leading-tight">
+                    {profileErrors.documentNumber}
+                  </p>
+                )}
+              </div>
+
+              {/* Row 3, Col 3: Disponibilidad bajo demanda + Idiomas */}
+              <div className="md:col-span-2 lg:col-span-1">
+                <span className="block text-[11px] font-semibold text-[#0B192C] mb-1">
+                  Disponibilidad bajo demanda * · Idiomas
+                </span>
+                <div className="flex items-center gap-1.5 h-9 sm:h-10">
+                  <div
+                    role="radiogroup"
+                    aria-label="Disponibilidad bajo demanda"
+                    className="flex-1 grid grid-cols-2 gap-1 h-full p-0.5 rounded-xl border border-slate-200 bg-slate-50"
+                  >
+                    {(
+                      [
+                        { id: 'half_time', label: 'Parcial' },
+                        { id: 'full_time', label: 'Amplia' },
+                      ] as const
+                    ).map((opt) => {
+                      const selected = modality === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          onClick={() => setModality(opt.id)}
+                          className={`rounded-lg text-xs font-semibold transition-all ${
+                            selected
+                              ? 'bg-[#2563EB] text-white shadow-xs'
+                              : 'text-slate-600 hover:text-[#0B192C]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div
+                    role="group"
+                    aria-label="Idiomas de atención"
+                    className="inline-flex items-center gap-1 h-full shrink-0"
+                  >
+                    {SPECIALIST_LANGUAGE_OPTIONS.map((lang) => {
+                      const active = languages.includes(lang.code);
+                      return (
+                        <button
+                          key={lang.code}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => toggleLanguage(lang.code)}
+                          className={`h-full px-2.5 rounded-xl border text-xs font-mono font-bold transition-colors ${
+                            active
+                              ? 'bg-[#0B1528] text-white border-[#0B1528]'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {lang.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             </div>
 
-            {/* Specialties */}
-            <div className="space-y-2">
-              <span className="block text-xs font-semibold text-[#0B192C]">
-                Especialidades técnicas (selecciona al menos una) *
+            {/* Row 4: Compact Specialties Strip */}
+            <div className="space-y-1.5 pt-0.5">
+              <span className="block text-[11px] font-semibold text-[#0B192C]">
+                Especialidades técnicas *
               </span>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-1.5">
                 {SPECIALTY_OPTIONS.map((item) => {
                   const active = specialties.includes(item);
                   return (
@@ -839,52 +1116,270 @@ export function TechnicianApplyView({
                       type="button"
                       aria-pressed={active}
                       onClick={() => toggleSpecialty(item)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
                         active
-                          ? 'bg-[#0B192C] text-white border-[#0B192C]'
-                          : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                          ? 'bg-[#0B1528] text-white border-[#0B1528]'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                       }`}
                     >
-                      <Wrench className="w-3.5 h-3.5" aria-hidden="true" />
+                      <Wrench className="w-3 h-3" aria-hidden="true" />
                       <span>{item}</span>
                     </button>
                   );
                 })}
               </div>
               {profileErrors.specialties && (
-                <p role="alert" className="text-xs text-red-700">
+                <p role="alert" className="text-[11px] text-red-700">
                   {profileErrors.specialties}
                 </p>
               )}
             </div>
 
-            {/* Certifications */}
-            <div>
-              <label
-                htmlFor="tech-certifications"
-                className="block text-xs font-semibold text-[#0B192C] mb-1.5"
-              >
-                Certificaciones o experiencia relevante (opcional)
-              </label>
-              <textarea
-                id="tech-certifications"
-                rows={3}
-                maxLength={400}
-                value={certifications}
-                onChange={(e) => setCertifications(e.target.value)}
-                placeholder="Ej. CompTIA A+, Microsoft 365 Fundamentals, 3 años en mesa de ayuda remota..."
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base sm:text-sm text-[#0B192C] bg-white focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
-              />
-              <p className="text-[11px] text-slate-500 mt-1 text-right font-mono">
-                {certifications.length}/400
+            {/* Row 5: Compact KYC Validation & Certifications (3 inline cards) */}
+            <div className="space-y-1.5 pt-0.5">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                {/* KYC Card 1: Documento de identidad */}
+                <div
+                  className={`rounded-xl border p-2.5 flex flex-col justify-between gap-2 transition-colors ${
+                    idDocumentRef
+                      ? 'border-emerald-200 bg-emerald-50/40'
+                      : profileErrors.id_document
+                      ? 'border-red-300 bg-red-50/30'
+                      : 'border-slate-200 bg-slate-50/60'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#0B192C] flex items-center gap-1.5">
+                        <FileBadge2 className="w-3.5 h-3.5 text-[#2563EB] shrink-0" aria-hidden="true" />
+                        <span className="truncate">Documento de identidad *</span>
+                      </p>
+                      <p className="text-[10px] text-slate-600 mt-0.5">
+                        Anverso · PDF, JPG o PNG (máx. 4 MB)
+                      </p>
+                    </div>
+                  </div>
+
+                  <input
+                    ref={idInputRef}
+                    data-testid="kyc-id-input"
+                    type="file"
+                    accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                    className="sr-only"
+                    onChange={(e) => {
+                      void handleKycFileSelect('id_document', e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+
+                  {idDocumentRef ? (
+                    <div
+                      data-testid="kyc-id-pill"
+                      className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-emerald-200 text-[11px]"
+                    >
+                      <span className="inline-flex items-center gap-1.5 min-w-0 text-emerald-800 font-semibold">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981] shrink-0" aria-hidden="true" />
+                        <span className="truncate">{idDocumentRef.file_name}</span>
+                        <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                          ({formatKycFileSize(idDocumentRef.size_bytes)})
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Quitar documento de identidad"
+                        onClick={() => setIdDocumentRef(null)}
+                        className="p-0.5 text-slate-400 hover:text-red-600 rounded shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={uploadingKind === 'id_document'}
+                      onClick={() => idInputRef.current?.click()}
+                      className="w-full h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-xs font-semibold text-[#0B192C] transition-colors"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
+                      <span>
+                        {uploadingKind === 'id_document'
+                          ? 'Validando...'
+                          : 'Subir documento'}
+                      </span>
+                    </button>
+                  )}
+                  {profileErrors.id_document && (
+                    <p role="alert" className="text-[10px] text-red-700 leading-tight">
+                      {profileErrors.id_document}
+                    </p>
+                  )}
+                </div>
+
+                {/* KYC Card 2: Selfie sosteniendo documento */}
+                <div
+                  className={`rounded-xl border p-2.5 flex flex-col justify-between gap-2 transition-colors ${
+                    kycSelfieRef
+                      ? 'border-emerald-200 bg-emerald-50/40'
+                      : profileErrors.kyc_selfie
+                      ? 'border-red-300 bg-red-50/30'
+                      : 'border-slate-200 bg-slate-50/60'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#0B192C] flex items-center gap-1.5">
+                      <Camera className="w-3.5 h-3.5 text-[#2563EB] shrink-0" aria-hidden="true" />
+                      <span className="truncate">Selfie con documento *</span>
+                    </p>
+                    <p className="text-[10px] text-slate-600 mt-0.5">
+                      Rostro y documento legibles · JPG/PNG (máx. 4 MB)
+                    </p>
+                  </div>
+
+                  <input
+                    ref={selfieInputRef}
+                    data-testid="kyc-selfie-input"
+                    type="file"
+                    accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                    className="sr-only"
+                    onChange={(e) => {
+                      void handleKycFileSelect('kyc_selfie', e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+
+                  {kycSelfieRef ? (
+                    <div
+                      data-testid="kyc-selfie-pill"
+                      className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-emerald-200 text-[11px]"
+                    >
+                      <span className="inline-flex items-center gap-1.5 min-w-0 text-emerald-800 font-semibold">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981] shrink-0" aria-hidden="true" />
+                        <span className="truncate">{kycSelfieRef.file_name}</span>
+                        <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                          ({formatKycFileSize(kycSelfieRef.size_bytes)})
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Quitar selfie KYC"
+                        onClick={() => setKycSelfieRef(null)}
+                        className="p-0.5 text-slate-400 hover:text-red-600 rounded shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={uploadingKind === 'kyc_selfie'}
+                      onClick={() => selfieInputRef.current?.click()}
+                      className="w-full h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-xs font-semibold text-[#0B192C] transition-colors"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
+                      <span>
+                        {uploadingKind === 'kyc_selfie'
+                          ? 'Validando...'
+                          : 'Adjuntar selfie KYC'}
+                      </span>
+                    </button>
+                  )}
+                  {profileErrors.kyc_selfie && (
+                    <p role="alert" className="text-[10px] text-red-700 leading-tight">
+                      {profileErrors.kyc_selfie}
+                    </p>
+                  )}
+                </div>
+
+                {/* KYC Card 3: Certificaciones (Opcional · Máx. 2) */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-2.5 flex flex-col justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#0B192C] flex items-center gap-1.5">
+                      <Award className="w-3.5 h-3.5 text-amber-600 shrink-0" aria-hidden="true" />
+                      <span className="truncate">Certificaciones (Opcional)</span>
+                    </p>
+                    <p className="text-[10px] text-slate-600 mt-0.5">
+                      Máx. 2 archivos · PDF, JPG o PNG (máx. 4 MB c/u)
+                    </p>
+                  </div>
+
+                  <input
+                    ref={certInputRef}
+                    data-testid="kyc-cert-input"
+                    type="file"
+                    accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                    className="sr-only"
+                    onChange={(e) => {
+                      void handleKycFileSelect('certification', e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+
+                  <div className="space-y-1">
+                    {certificationFiles.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {certificationFiles.map((cert) => (
+                          <span
+                            key={cert.storage_path}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-emerald-200 text-[10px] font-semibold text-emerald-800 max-w-full"
+                          >
+                            <Check className="w-3 h-3 text-[#10B981] shrink-0" aria-hidden="true" />
+                            <span className="truncate max-w-[110px]">{cert.file_name}</span>
+                            <button
+                              type="button"
+                              aria-label={`Quitar certificado ${cert.file_name}`}
+                              onClick={() =>
+                                setCertificationFiles((prev) =>
+                                  prev.filter((item) => item.storage_path !== cert.storage_path)
+                                )
+                              }
+                              className="text-slate-400 hover:text-red-600"
+                            >
+                              <X className="w-3 h-3" aria-hidden="true" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {certificationFiles.length < KYC_MAX_CERTIFICATIONS && (
+                      <button
+                        type="button"
+                        disabled={uploadingKind === 'certification'}
+                        onClick={() => certInputRef.current?.click()}
+                        className="w-full h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-xs font-semibold text-[#0B192C] transition-colors"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
+                        <span>
+                          {certificationFiles.length === 0
+                            ? 'Subir certificado (0/2)'
+                            : 'Añadir otro (1/2)'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                  {profileErrors.certification && (
+                    <p role="alert" className="text-[10px] text-red-700 leading-tight">
+                      {profileErrors.certification}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Privacy micro-note */}
+              <p className="text-[11px] text-slate-600 flex items-center gap-1.5">
+                <Lock className="w-3 h-3 text-emerald-700 shrink-0" aria-hidden="true" />
+                <span>
+                  Documentación KYC cifrada en almacenamiento privado · Uso exclusivo para validación de identidad (LOPDP/GDPR).
+                </span>
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100">
+            {/* Footer Action Buttons */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-slate-100">
               <button
                 type="button"
                 onClick={() => setStep(1)}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#0B192C] bg-white hover:bg-slate-50 border border-slate-300 rounded-xl transition-colors"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold text-[#0B192C] bg-white hover:bg-slate-50 border border-slate-200 rounded-xl transition-colors"
               >
                 <ArrowLeft className="w-4 h-4" aria-hidden="true" />
                 <span>Volver a beneficios</span>
@@ -894,7 +1389,7 @@ export function TechnicianApplyView({
                 type="button"
                 data-testid="tech-apply-to-nda-btn"
                 onClick={handleContinueToNda}
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold shadow-md shadow-blue-600/20 transition-all"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs sm:text-sm font-semibold shadow-md shadow-blue-600/20 transition-all"
               >
                 <span>Continuar a firma NDA</span>
                 <ArrowRight className="w-4 h-4" aria-hidden="true" />
@@ -1177,7 +1672,7 @@ export function TechnicianApplyView({
                 className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold shadow-md shadow-blue-600/20 transition-all"
               >
                 <UserCheck className="w-4 h-4" aria-hidden="true" />
-                <span>Enviar evaluación y finalizar postulación</span>
+                <span>Enviar evaluación y completar registro</span>
               </button>
             </div>
           </div>
@@ -1196,7 +1691,7 @@ export function TechnicianApplyView({
               />
               <div className="space-y-1.5">
                 <h2 className="text-lg sm:text-xl font-bold text-emerald-950">
-                  ¡Postulación y evaluación registradas correctamente!
+                  ¡Registro de especialistas y evaluación completados!
                 </h2>
                 <p className="text-xs sm:text-sm text-emerald-900 leading-relaxed">
                   {autoSubmitted
@@ -1231,13 +1726,13 @@ export function TechnicianApplyView({
 
             <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-xs text-slate-700 space-y-1.5">
               <p>
-                <strong>Referencia de postulación:</strong>{' '}
+                <strong>Referencia de registro:</strong>{' '}
                 <span className="font-mono text-[#0B192C]">
                   {submittedApplication.id.slice(0, 8).toUpperCase()}
                 </span>
               </p>
               <p>
-                <strong>Postulante:</strong> {submittedApplication.full_name} ·{' '}
+                <strong>Especialista:</strong> {submittedApplication.full_name} ·{' '}
                 {submittedApplication.modality === 'full_time'
                   ? 'Disponibilidad amplia independiente'
                   : 'Disponibilidad parcial independiente'}

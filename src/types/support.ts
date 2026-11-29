@@ -75,9 +75,64 @@ export type TicketStatus =
   | 'waiting_payment'
   | 'ready_to_connect'
   | 'in_progress'
+  | 'reconnecting_standby'
+  | 'paused_disconnected'
+  | 'paused_connection_lost'
   | 'pending_client_confirmation'
   | 'resolved'
+  | 'closed_hardware_fault'
+  | 'closed_partial'
   | 'refunded';
+
+export interface DiagnosticSnapshot {
+  captured_at: string;
+  status_before_disconnect?: string;
+  category?: string;
+  os_type?: string;
+  service_tier?: string;
+  rustdesk_id?: string | null;
+  ai_diagnosis_summary?: string | null;
+  resolution_notes?: string | null;
+  last_message_preview?: string | null;
+  message_count?: number;
+  priority_return_until?: string | null;
+  client_returned_at?: string | null;
+  notes?: string | null;
+}
+
+export interface PriceAdjustmentProposal {
+  current_tier: ServiceTier;
+  proposed_tier: ServiceTier;
+  current_price_usd: number;
+  proposed_price_usd: number;
+  difference_usd: number;
+  justification: string;
+  proposed_by: string;
+  proposed_at: string;
+  status: 'pending' | 'approved' | 'rejected';
+  responded_at?: string | null;
+}
+
+export interface HardwareDiagnosisReport {
+  ticket_code: string;
+  client_name: string;
+  os_type: OperatingSystem;
+  component: string;
+  diagnosis: string;
+  workshop_recommendation: string;
+  technician_name: string;
+  issued_at: string;
+  charge_usd: 0;
+  report_text: string;
+}
+
+export type ClosureChecklistKey =
+  | 'backup_precaution'
+  | 'root_cause_identified'
+  | 'actions_executed'
+  | 'client_functional_validation';
+
+export type ClosureChecklistState = Record<ClosureChecklistKey, boolean>;
 
 export type TechnicianPayoutStatus =
   | 'pending'
@@ -125,6 +180,7 @@ export type AppView =
   | 'landing'
   | 'connection_room'
   | 'tech_portal'
+  | 'admin_panel'
   | 'technician_apply'
   | 'technician_register';
 
@@ -162,6 +218,12 @@ export interface Organization {
   created_at: string;
 }
 
+export type MemberSanctionLevel =
+  | 'none'
+  | 'warning'
+  | 'offers_suspended'
+  | 'banned';
+
 export interface OrganizationMember {
   id: string;
   organization_id: string;
@@ -177,6 +239,9 @@ export interface OrganizationMember {
   accepting_requests: boolean;
   rating: number;
   resolved_count: number;
+  sanction_level?: MemberSanctionLevel;
+  sanction_reason?: string | null;
+  sanctioned_at?: string | null;
 }
 
 export interface AiReceptionistTriage {
@@ -256,6 +321,8 @@ export interface SupportTicket {
   client_confirmed_at?: string | null;
   client_rating?: number | null;
   client_feedback?: string | null;
+  dispute_reason?: string | null;
+  disputed_at?: string | null;
   resolution_outcome?: ResolutionOutcome | null;
   status: TicketStatus;
   assigned_to: string | null;
@@ -271,6 +338,17 @@ export interface SupportTicket {
   resolved_at?: string | null;
   created_at: string;
   stripe_subscription_id?: string | null;
+  price_adjustment_proposal?: PriceAdjustmentProposal | null;
+  hardware_diagnosis_report?: HardwareDiagnosisReport | null;
+  paused_at?: string | null;
+  reconnect_expires_at?: string | null;
+  pause_reason?: string | null;
+  disconnected_at?: string | null;
+  reconnection_deadline_at?: string | null;
+  recovery_email_sent_at?: string | null;
+  recovery_token?: string | null;
+  reconnection_attempts?: number;
+  diagnostic_snapshot?: DiagnosticSnapshot | null;
 }
 
 export interface UserAccountProfile {
@@ -399,14 +477,35 @@ export interface TechnicianCommissionTier {
   description: string;
 }
 
+export type IdentityDocumentType = 'cedula_dni' | 'passport';
+
+export type SpecialistLanguage = 'ES' | 'EN';
+
+export interface KycFileReference {
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  storage_bucket: string;
+  storage_path: string;
+  uploaded_at: string;
+  status: 'uploaded' | 'pending_upload';
+}
+
 export interface TechnicianApplication {
   id: string;
   full_name: string;
   email: string;
+  phone?: string;
   country: string;
   timezone: string;
   birth_date: string;
   is_adult_verified: boolean;
+  document_type?: IdentityDocumentType;
+  document_number?: string;
+  id_document_ref?: KycFileReference | null;
+  kyc_selfie_ref?: KycFileReference | null;
+  certification_files?: KycFileReference[];
+  languages?: SpecialistLanguage[];
   modality: WorkModality;
   specialties: TechnicianSpecialty[];
   certifications: string;
@@ -419,6 +518,9 @@ export interface TechnicianApplication {
   total_score: number;
   recommendation: AssessmentRecommendation;
   elapsed_seconds: number;
+  answers?: Record<string, string>;
+  approved_specialties?: TechnicianSpecialty[];
+  kyc_human_verified?: boolean;
   status: ApplicationStatus;
   reviewer_notes?: string | null;
   reviewed_at?: string | null;
@@ -494,4 +596,246 @@ export interface NetCommissionBreakdown {
   technicianPayoutUsd: number;
   platformMarginUsd: number;
 }
+
+export type AdminTab =
+  | 'finance'
+  | 'plans'
+  | 'commissions_access'
+  | 'analytics'
+  | 'telemetry';
+
+export type ServicePlanGroup =
+  | 'one_time'
+  | 'pyme_monthly'
+  | 'saas_monthly'
+  | 'addon';
+
+export interface ServicePlanRecord {
+  id: string;
+  organization_id: string;
+  slug: string;
+  name: string;
+  plan_group: ServicePlanGroup;
+  regular_price_usd: number;
+  promo_price_usd: number;
+  billing_period?: 'one_time' | 'monthly';
+  sla_minutes: number;
+  features: string[];
+  is_featured: boolean;
+  is_active: boolean;
+  tier_min_volume: number;
+  tier_max_volume: number | null;
+  sort_order?: number;
+  updated_at: string;
+}
+
+export interface CommissionRuleRecord {
+  id: string;
+  organization_id: string;
+  member_type: MemberTierType;
+  tier_label: string;
+  min_monthly_tickets: number;
+  max_monthly_tickets: number | null;
+  commission_percent: number;
+  min_rating_required: number;
+  warranty_hold_hours: number;
+  is_active: boolean;
+  updated_at: string;
+}
+
+export type BehavioralDeviceType = 'desktop' | 'tablet' | 'mobile';
+
+export interface BehavioralEventRecord {
+  id: string;
+  organization_id: string;
+  session_id: string;
+  route: string;
+  event_type:
+    | 'page_view'
+    | 'hero_click'
+    | 'wizard_step'
+    | 'plan_select'
+    | 'checkout_start'
+    | 'payment_confirmed'
+    | 'cta_click';
+  element_id: string;
+  element_label: string;
+  device_type: BehavioralDeviceType;
+  metadata?: Record<string, string | number | boolean | null>;
+  created_at: string;
+}
+
+export interface AdminTelemetrySnapshot {
+  success?: boolean;
+  collectedAt: string;
+  runtime: {
+    nodeVersion: string;
+    platform: string;
+    uptimeSeconds: number;
+    uptimeFormatted: string;
+    cpuCores: number;
+    loadAvg1m: number;
+    loadAvg5m: number;
+    loadAvg15m: number;
+    cpuLoadPercent: number;
+    rssMb: number;
+    heapUsedMb: number;
+    heapTotalMb: number;
+    heapUsedPercent: number;
+    totalSystemMb: number;
+    freeSystemMb: number;
+  };
+  http: {
+    totalRequests: number;
+    errors4xx: number;
+    errors5xx: number;
+    errorRatePercent: number;
+    avgLatencyMs: number;
+    p95LatencyMs: number;
+  };
+  database: {
+    status: 'healthy' | 'degraded' | 'fallback_local';
+    latencyMs: number | null;
+    counts: {
+      tickets: number;
+      organizationMembers: number;
+      technicianPayouts: number;
+      behavioralEvents: number;
+    };
+  };
+}
+
+export type AnalyticsDateRange = '7d' | '30d' | '90d' | 'all';
+
+export type AiInteractionFeedback = 'helpful' | 'needs_specialist' | 'self_solved';
+
+export interface AiInteractionRecord {
+  id: string;
+  organization_id: string;
+  session_id: string;
+  category: string;
+  os_type: OperatingSystem;
+  feedback: AiInteractionFeedback;
+  resolved_without_ticket: boolean;
+  escalated_to_specialist: boolean;
+  source: 'gemini' | 'fallback';
+  created_at: string;
+}
+
+export type PolicyInfractionType =
+  | 'phone_number'
+  | 'personal_email'
+  | 'external_payment_link'
+  | 'password_request';
+
+export interface PolicyInfractionRecord {
+  id: string;
+  organization_id: string;
+  ticket_id: string;
+  ticket_code: string;
+  sender_role: MessageSenderRole;
+  sender_id?: string | null;
+  sender_label: string;
+  infraction_type: PolicyInfractionType;
+  redacted_excerpt: string;
+  status: 'open' | 'reviewed' | 'dismissed';
+  created_at: string;
+}
+
+export type SanctionActionType = 'warn' | 'suspend_offers' | 'ban';
+
+export type SpecialistRankingBadge = 'Élite' | 'Top SLA' | '0 Disputas';
+
+export interface TechnicianRankingEntry {
+  memberId: string;
+  userId: string | null;
+  fullName: string;
+  memberType: MemberTierType;
+  specialties: TechnicianSpecialty[];
+  compositeScore: number;
+  avgCsat: number;
+  fcrRatePercent: number;
+  avgSlaMinutes: number | null;
+  resolvedCount: number;
+  disputesCount: number;
+  badges: SpecialistRankingBadge[];
+}
+
+export interface TechnicianSanctionAlert {
+  memberId: string;
+  fullName: string;
+  email: string;
+  role: OrganizationMember['role'];
+  status: OrganizationMember['status'];
+  sanctionLevel: MemberSanctionLevel;
+  effectiveRating: number;
+  consecutiveRefundsOrDisputes: number;
+  openInfractionsCount: number;
+  reasons: string[];
+  severity: 'high' | 'medium';
+}
+
+export interface ChargebackEvidencePackage {
+  exported_at: string;
+  schema_version: 'rs365-dispute-evidence-v1';
+  ticket_code: string;
+  ticket_id: string;
+  organization_name: string;
+  service_tier: ServiceTier;
+  amount_usd: number;
+  payment: {
+    status: PaymentStatus;
+    gateway: PaymentGateway | null;
+    authorization_id: string | null;
+    reference: string | null;
+    paid_at: string | null;
+  };
+  legal_compliance: {
+    client_name: string;
+    is_adult_verified: boolean;
+    terms_accepted_at: string | null;
+    terms_version: string | null;
+    remote_consent_accepted: boolean;
+    remote_consent_accepted_at: string | null;
+  };
+  price_adjustment: PriceAdjustmentProposal | null;
+  session_log: {
+    created_at: string;
+    claimed_at: string | null;
+    resolved_at: string | null;
+    assigned_technician_name: string | null;
+    remote_sessions: Array<{
+      started_at: string;
+      ended_at: string | null;
+      duration_minutes: number;
+      agent_type: AgentInstallType;
+      status: RemoteSessionRecord['status'];
+    }>;
+    chat_timeline: Array<{
+      sender_role: MessageSenderRole;
+      created_at: string;
+      message_length: number;
+      excerpt: string;
+    }>;
+  };
+  technical_report: {
+    status: TicketStatus;
+    resolution_outcome: ResolutionOutcome | null;
+    resolution_notes: string | null;
+    hardware_diagnosis_report: HardwareDiagnosisReport | null;
+  };
+  client_satisfaction: {
+    client_confirmed_at: string | null;
+    client_rating: number | null;
+    client_feedback: string | null;
+    dispute_reason: string | null;
+    disputed_at: string | null;
+  };
+  audit_trail: Array<{
+    actor_label: string;
+    action: string;
+    created_at: string;
+  }>;
+}
+
 

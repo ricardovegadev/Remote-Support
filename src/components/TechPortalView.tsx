@@ -59,6 +59,7 @@ import {
   getOsCompatibleCategory,
   isValidEmail,
   LEGAL_TERMS_VERSION,
+  resolveExplicitTicketSelection,
   SERVICE_TIER_OPTIONS,
 } from '../utils/ticketLogic';
 import {
@@ -127,6 +128,15 @@ import {
 import { TicketsInboxView } from './dashboard/TicketsInboxView';
 import { WorkforceDispatchView } from './dashboard/WorkforceDispatchView';
 import { TechnicianEarningsCard } from './dashboard/TechnicianEarningsCard';
+import type {
+  ContingencyActionResult,
+  HardwareFaultPayload,
+  PriceAdjustmentPayload,
+} from './dashboard/TicketContingencyModals';
+import type {
+  TicketReassignPayload,
+  TicketReassignResult,
+} from './dashboard/TicketReassignModal';
 import { lazy, Suspense } from 'react';
 const TechnicianEarningsChart = lazy(() =>
   import('./dashboard/TechnicianEarningsChart').then((m) => ({
@@ -173,6 +183,20 @@ interface TechPortalViewProps {
     techName: string,
     techSpecialty: string
   ) => Promise<void>;
+  onReassignTicket?: (
+    payload: TicketReassignPayload
+  ) => Promise<TicketReassignResult>;
+  onProposePriceAdjustment?: (
+    payload: PriceAdjustmentPayload
+  ) => Promise<ContingencyActionResult>;
+  onCloseHardwareFault?: (
+    payload: HardwareFaultPayload
+  ) => Promise<ContingencyActionResult>;
+  onTogglePauseConnection?: (
+    ticketId: string,
+    action: 'pause' | 'resume',
+    reason?: string
+  ) => Promise<ContingencyActionResult>;
   onUpdateMemberAvailability: (
     memberId: string,
     patch: Partial<{
@@ -211,6 +235,7 @@ interface TechPortalViewProps {
   ) => void;
   onCreateQuickTicket: (draft: WizardDraft) => Promise<SupportTicket | null>;
   onOpenPublicPortal: () => void;
+  onOpenAdminPanel?: () => void;
   onOpenLegalDoc?: (tab: LegalDocTab) => void;
   onExportOrgData?: (verifiedExportPayload?: unknown) => void;
   onDeletePersonalData?: (verified?: boolean) => void | Promise<void>;
@@ -266,6 +291,10 @@ export function TechPortalView({
   onSendTechnicianMessage,
   onInspectConnectionRoom,
   onClaimTicketAtomically,
+  onReassignTicket,
+  onProposePriceAdjustment,
+  onCloseHardwareFault,
+  onTogglePauseConnection,
   onUpdateMemberAvailability,
   onChangeDispatchMode,
   onInviteMember,
@@ -277,6 +306,7 @@ export function TechPortalView({
   onSaveOrgSettings,
   onCreateQuickTicket,
   onOpenPublicPortal,
+  onOpenAdminPanel,
   onOpenLegalDoc,
   onExportOrgData,
   onDeletePersonalData,
@@ -307,13 +337,11 @@ export function TechPortalView({
     useState<DashboardSection>('overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(
-    () =>
-      tickets.find((t) => !t.organization_id || t.organization_id === activeOrgId)
-        ?.id ??
-      tickets[0]?.id ??
-      null
-  );
+  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const requestedTicket = new URLSearchParams(window.location.search).get('ticket');
+    return resolveExplicitTicketSelection(tickets, requestedTicket, activeOrgId);
+  });
   const [activeTechId, setActiveTechId] = useState<string>(
     () =>
       members.find((m) => m.organization_id === activeOrgId)?.user_id ??
@@ -479,12 +507,34 @@ export function TechPortalView({
     }
   }, [activeOrg.id, orgMembers, activeTechId]);
 
+  const selectTicketExplicitly = (ticketId: string | null) => {
+    setSelectedTicketId(ticketId);
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (ticketId) {
+      const matched = orgTickets.find((t) => t.id === ticketId) ?? tickets.find((t) => t.id === ticketId);
+      url.searchParams.set('ticket', matched?.ticket_code ?? ticketId);
+    } else {
+      url.searchParams.delete('ticket');
+    }
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+  };
+
   useEffect(() => {
-    if (
-      selectedTicketId &&
-      !orgTickets.some((t) => t.id === selectedTicketId)
-    ) {
-      setSelectedTicketId(orgTickets[0]?.id ?? null);
+    if (selectedTicketId) {
+      if (!orgTickets.some((t) => t.id === selectedTicketId)) {
+        setSelectedTicketId(null);
+      }
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      const requestedTicket = new URLSearchParams(window.location.search).get('ticket');
+      if (requestedTicket) {
+        const resolved = resolveExplicitTicketSelection(orgTickets, requestedTicket, activeOrg.id);
+        if (resolved) {
+          setSelectedTicketId(resolved);
+        }
+      }
     }
   }, [activeOrg.id, orgTickets, selectedTicketId]);
 
@@ -678,7 +728,7 @@ export function TechPortalView({
         aiTriage: null,
       });
       if (created) {
-        setSelectedTicketId(created.id);
+        selectTicketExplicitly(created.id);
         setActiveSection('tickets');
         setNewTicketModalOpen(false);
         setQtClientName('');
@@ -977,6 +1027,7 @@ export function TechPortalView({
         operatorRoleLabel={operatorEmail || 'Operador autenticado'}
         onSignOut={() => void handleSignOut()}
         onOpenPublicPortal={onOpenPublicPortal}
+        onOpenAdminPanel={onOpenAdminPanel}
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
@@ -1171,7 +1222,7 @@ export function TechPortalView({
                 searchQuery={globalSearchQuery}
                 onNavigateSection={setActiveSection}
                 onSelectTicket={(ticketId) => {
-                  setSelectedTicketId(ticketId);
+                  selectTicketExplicitly(ticketId);
                   setActiveSection('tickets');
                 }}
                 onOpenNewTicketModal={() => setNewTicketModalOpen(true)}
@@ -1200,11 +1251,13 @@ export function TechPortalView({
               organizationId={activeOrg.id}
               tickets={orgTickets}
               messages={messages}
+              members={orgMembers}
               aiAgents={orgAiAgents}
               operatorRole={operatorRole}
+              currentOperatorUserId={operatorUserId ?? activeTechId}
               selectedTicketId={selectedTicketId}
               externalSearchQuery={globalSearchQuery}
-              onSelectTicket={setSelectedTicketId}
+              onSelectTicket={selectTicketExplicitly}
               onStartSession={onStartSession}
               onMarkPaymentPaid={onMarkPaymentPaid}
               onMarkHumanReviewed={
@@ -1215,6 +1268,10 @@ export function TechPortalView({
               onResolveTicket={onResolveTicket}
               onAutoCaptureTicket={onAutoCaptureTicket}
               onVoidAuthorizationTicket={onVoidAuthorizationTicket}
+              onReassignTicket={onReassignTicket}
+              onProposePriceAdjustment={onProposePriceAdjustment}
+              onCloseHardwareFault={onCloseHardwareFault}
+              onTogglePauseConnection={onTogglePauseConnection}
               onReopenTicket={onReopenTicket}
               onSendTechnicianMessage={onSendTechnicianMessage}
               onInspectConnectionRoom={onInspectConnectionRoom}
@@ -1238,13 +1295,14 @@ export function TechPortalView({
               members={orgMembers}
               tickets={orgTickets}
               payouts={payouts}
-              currentTechId={activeTechId}
+              currentTechId={operatorUserId ?? activeTechId}
               operatorRole={operatorRole}
               onSelectActiveTech={setActiveTechId}
               onUpdateAvailability={onUpdateMemberAvailability}
               onChangeDispatchMode={onChangeDispatchMode}
               onInviteMember={onInviteMember}
               onClaimTicketAtomically={onClaimTicketAtomically}
+              onReassignTicket={onReassignTicket}
               onSettleTechnicianPayouts={onSettleTechnicianPayouts}
               onRecordTeamInviteAudit={onRecordTeamInviteAudit}
             />
