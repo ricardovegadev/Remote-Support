@@ -31,7 +31,7 @@ export interface DispatchableTechnician {
   specialties: string[];
 }
 
-const sandboxSchedulerRuns = new Set<string>();
+export const sandboxSchedulerRuns = new Set<string>();
 
 export function isTechnicianCompatibleForTicket(
   tech: DispatchableTechnician,

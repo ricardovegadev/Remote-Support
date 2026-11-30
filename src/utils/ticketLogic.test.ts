@@ -1916,3 +1916,54 @@ test('Fase 5: evaluateClosureEvidence enforces client consent, tech start, and c
   }
 });
 
+test('Fase 7: evaluateAutoCaptureCandidate blocks disputed or incomplete-evidence tickets and allows valid 48h due tickets', async () => {
+  const { evaluateAutoCaptureCandidate } = await import('./ticketLogic.ts');
+
+  const nowMs = Date.parse('2026-12-02T18:00:00.000Z');
+  const dueAutoCaptureIso = new Date(nowMs - 60_000).toISOString();
+  const authAtIso = new Date(nowMs - 50 * 3600 * 1000).toISOString();
+
+  const disputed = evaluateAutoCaptureCandidate(
+    {
+      status: 'pending_client_confirmation',
+      payment_status: 'authorized',
+      payment_gateway: 'stripe',
+      authorized_at: authAtIso,
+      auto_capture_at: dueAutoCaptureIso,
+      disputed_at: new Date(nowMs - 3600 * 1000).toISOString(),
+      closure_evidence_verified_at: authAtIso,
+    },
+    { authoritativeAmountUsd: 25, minPresenceMinutes: 3, nowMs }
+  );
+  assert.equal(disputed.eligible, false);
+  if (!disputed.eligible) assert.equal(disputed.reason, 'disputed');
+
+  const incomplete = evaluateAutoCaptureCandidate(
+    {
+      status: 'pending_client_confirmation',
+      payment_status: 'authorized',
+      payment_gateway: 'stripe',
+      authorized_at: authAtIso,
+      auto_capture_at: dueAutoCaptureIso,
+      consent_accepted: false,
+    },
+    { authoritativeAmountUsd: 25, minPresenceMinutes: 3, nowMs }
+  );
+  assert.equal(incomplete.eligible, false);
+  if (!incomplete.eligible) assert.equal(incomplete.reason, 'incomplete_evidence');
+
+  const eligible = evaluateAutoCaptureCandidate(
+    {
+      status: 'pending_client_confirmation',
+      payment_status: 'authorized',
+      payment_gateway: 'stripe',
+      authorized_at: authAtIso,
+      auto_capture_at: dueAutoCaptureIso,
+      closure_evidence_verified_at: authAtIso,
+    },
+    { authoritativeAmountUsd: 25, minPresenceMinutes: 3, nowMs }
+  );
+  assert.equal(eligible.eligible, true);
+  if (eligible.eligible) assert.equal(eligible.amountUsd, 25);
+});
+

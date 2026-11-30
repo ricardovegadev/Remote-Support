@@ -3163,6 +3163,174 @@ test('Fase 5 HTTP: double closure evidence (consent + claim + mutual heartbeat) 
   }
 });
 
+test('Fase 7 HTTP: OIDC auto-capture-sweep captures 48h due tickets, blocks disputed/incomplete evidence, enforces idempotency, and releases mature payouts', async () => {
+  const { sandboxTickets, sandboxPayouts } = await import('./services/ticketService.ts');
+  const { sandboxSchedulerRuns } = await import('./services/dispatchService.ts');
+  sandboxTickets.clear();
+  sandboxPayouts.clear();
+  sandboxSchedulerRuns.clear();
+
+  let fakeNowMs = Date.parse('2026-12-01T10:00:00.000Z');
+  const { createServerApp } = await import('../../server.ts');
+  const app = createServerApp({
+    autoCaptureNowFn: () => fakeNowMs,
+    verifySchedulerOidcToken: async (token: string) => ({
+      valid: token === 'valid-autocapture-oidc',
+      email: 'scheduler@test.iam.gserviceaccount.com',
+      audience: 'https://remotesupport365.com',
+    }),
+  });
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Missing/invalid OIDC token -> 401/403
+    const unauth = await fetch(`${baseUrl}/api/internal/auto-capture-sweep`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.ok(unauth.status === 401 || unauth.status === 403);
+
+    // Helper to create & authorize a ticket
+    const createAndAuth = async (email: string) => {
+      const cRes = await fetch(`${baseUrl}/api/tickets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientName: 'Cliente Fase 7',
+          clientEmail: email,
+          birthDate: '1991-03-14',
+          termsAccepted: true,
+          category: 'Windows lento o bajo rendimiento',
+          osType: 'Windows',
+          serviceTier: 'session_30',
+          billingMode: 'one_time',
+          description: 'Lentitud al iniciar el sistema operativo.',
+        }),
+      });
+      const created = ((await cRes.json()) as {
+        ticket: { id: string; ticket_code: string; client_session_token: string };
+      }).ticket;
+      await fetch(`${baseUrl}/api/payments/sandbox/dispatch-webhook`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-ticket-token': created.client_session_token,
+        },
+        body: JSON.stringify({
+          ticketCode: created.ticket_code,
+          action: 'authorize',
+          gateway: 'stripe',
+        }),
+      });
+      return sandboxTickets.get(created.ticket_code.toUpperCase())!;
+    };
+
+    const tEligible = await createAndAuth('eligible-f7@example.com');
+    const tDisputed = await createAndAuth('disputed-f7@example.com');
+    const tIncomplete = await createAndAuth('incomplete-f7@example.com');
+
+    const dueIso = new Date(fakeNowMs - 60_000).toISOString();
+    const authAtIso = new Date(fakeNowMs - 49 * 3600 * 1000).toISOString();
+
+    // Ticket A: eligible (verified double evidence, no dispute, 48h elapsed)
+    tEligible.status = 'pending_client_confirmation';
+    tEligible.authorized_at = authAtIso;
+    tEligible.auto_capture_at = dueIso;
+    tEligible.closure_evidence_verified_at = authAtIso;
+    tEligible.assigned_to = '00000000-0000-4000-8000-000000000701';
+    tEligible.assigned_technician_id = '00000000-0000-4000-8000-000000000701';
+
+    // Ticket B: disputed -> MUST be blocked
+    tDisputed.status = 'pending_client_confirmation';
+    tDisputed.authorized_at = authAtIso;
+    tDisputed.auto_capture_at = dueIso;
+    tDisputed.closure_evidence_verified_at = authAtIso;
+    tDisputed.disputed_at = new Date(fakeNowMs - 3600 * 1000).toISOString();
+    tDisputed.dispute_reason = 'El problema persiste tras el reinicio.';
+    tDisputed.assigned_to = '00000000-0000-4000-8000-000000000701';
+
+    // Ticket C: incomplete double evidence -> MUST be blocked
+    tIncomplete.status = 'pending_client_confirmation';
+    tIncomplete.authorized_at = authAtIso;
+    tIncomplete.auto_capture_at = dueIso;
+    tIncomplete.consent_accepted = false;
+
+    // 2. Run OIDC auto-capture sweep
+    const sweep1 = await fetch(`${baseUrl}/api/internal/auto-capture-sweep`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer valid-autocapture-oidc',
+      },
+      body: JSON.stringify({ nowMs: fakeNowMs, idempotencyKey: 'job-run-1' }),
+    });
+    assert.equal(sweep1.status, 200);
+    const sweep1Json = (await sweep1.json()) as {
+      ok: boolean;
+      scanned: number;
+      captured: number;
+      blockedDisputed: number;
+      blockedIncompleteEvidence: number;
+      payoutsReleased: number;
+      skippedIdempotent: boolean;
+    };
+    assert.equal(sweep1Json.ok, true);
+    assert.equal(sweep1Json.scanned, 3);
+    assert.equal(sweep1Json.captured, 1);
+    assert.equal(sweep1Json.blockedDisputed, 1);
+    assert.equal(sweep1Json.blockedIncompleteEvidence, 1);
+    assert.equal(sweep1Json.payoutsReleased, 0);
+    assert.equal(sweep1Json.skippedIdempotent, false);
+
+    assert.equal(tEligible.payment_status, 'paid');
+    assert.equal(tEligible.status, 'resolved');
+    assert.ok(tEligible.auto_captured_at);
+    assert.equal(tDisputed.payment_status, 'authorized');
+    assert.equal(tIncomplete.payment_status, 'authorized');
+    assert.equal(sandboxPayouts.get(tEligible.id)?.status, 'pending');
+
+    // 3. Re-running same idempotencyKey skips without duplicate capture/payout
+    const sweepDup = await fetch(`${baseUrl}/api/internal/auto-capture-sweep`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer valid-autocapture-oidc',
+      },
+      body: JSON.stringify({ nowMs: fakeNowMs, idempotencyKey: 'job-run-1' }),
+    });
+    assert.equal(sweepDup.status, 200);
+    const sweepDupJson = (await sweepDup.json()) as { skippedIdempotent: boolean };
+    assert.equal(sweepDupJson.skippedIdempotent, true);
+
+    // 4. Advance clock +49h -> pending payout matures and transitions to scheduled
+    fakeNowMs += 49 * 3600 * 1000;
+    const sweep2 = await fetch(`${baseUrl}/api/internal/auto-capture-sweep`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer valid-autocapture-oidc',
+      },
+      body: JSON.stringify({ nowMs: fakeNowMs, idempotencyKey: 'job-run-2' }),
+    });
+    assert.equal(sweep2.status, 200);
+    const sweep2Json = (await sweep2.json()) as {
+      captured: number;
+      payoutsReleased: number;
+    };
+    assert.equal(sweep2Json.captured, 0);
+    assert.equal(sweep2Json.payoutsReleased, 1);
+    assert.equal(sandboxPayouts.get(tEligible.id)?.status, 'scheduled');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 
 
 
