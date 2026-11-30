@@ -120,6 +120,12 @@ export interface ServerAppDeps {
     token: string,
     orgId?: string
   ) => Promise<{ userId: string; role: ServerOperatorRole } | null>;
+  /** Verificador inyectable de tokens OIDC de Google Cloud Scheduler (ADR-12) */
+  verifySchedulerOidcToken?: (token: string) => Promise<{
+    valid: boolean;
+    email?: string;
+    audience?: string;
+  }>;
   /** Número explícito de saltos de proxy confiables para pruebas/Cloud Run (nunca booleano) */
   trustProxyHops?: number;
   /** Solo inyección controlada para pruebas automatizadas de Fase 2 */
@@ -187,4 +193,14 @@ export function isAdultBirthDate(value: string): boolean {
 
 export function createPublicTicketCode(): string {
   return `RS-${randomBytes(5).toString('hex').toUpperCase()}`;
+}
+
+export function getDispatchReminderMinutes(): number {
+  const raw = Number(process.env.DISPATCH_REMINDER_MINUTES ?? 5);
+  return Number.isFinite(raw) && raw > 0 ? raw : 5;
+}
+
+export function getDispatchExpiryMinutes(): number {
+  const raw = Number(process.env.DISPATCH_EXPIRY_MINUTES ?? 15);
+  return Number.isFinite(raw) && raw > 0 ? raw : 15;
 }
