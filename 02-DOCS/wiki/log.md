@@ -15,3 +15,8 @@ Append-only log of ingests, queries, and maintenance passes.
 - Created `02-DOCS/wiki/sdd/config.yaml` (stack, `npm`, `tsx --test`, `npm run lint/test/build`).
 - Ratified `02-DOCS/wiki/sdd/constitution.md` (`v1.0.0`) and created root `REVIEW.md`.
 - Updated `02-DOCS/wiki/index.md` and marked SDD gap `[FILLED 2026-11-30]` in `02-DOCS/wiki/gaps.md`.
+
+## [2026-11-30] compile | baseline architecture wiki
+
+- Compiled `stack/frontend-vite.md`, `architecture/server-bff.md`, `database/supabase-rls.md`, and `payments/stripe-paypal.md` from current `origin/main` (`7901194`) sources.
+- Updated `02-DOCS/wiki/index.md`.

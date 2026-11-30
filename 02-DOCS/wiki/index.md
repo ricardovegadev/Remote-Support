@@ -28,3 +28,35 @@ Operational tooling for external providers (`01-TOOLS/`).
 | Article | Summary | Updated | Score |
 |---------|---------|---------|-------|
 | [Operational Tooling Overview](operations/tooling-overview.md) | Catalog of `STRIPE`, `GOOGLE_AI`, and `SUPABASE` CLI smoke-tests | 2026-11-30 | 1.0 |
+
+## stack
+
+Frontend stack, design tokens, and Vite/Cloud Run configuration.
+
+| Article | Summary | Updated | Score |
+|---------|---------|---------|-------|
+| [Frontend Stack](stack/frontend-vite.md) | React 19, Vite 8, Tailwind v4 tokens, i18n, and pricing config | 2026-11-30 | 1.0 |
+
+## architecture
+
+Backend BFF endpoints and server boundaries.
+
+| Article | Summary | Updated | Score |
+|---------|---------|---------|-------|
+| [Express BFF Architecture](architecture/server-bff.md) | Endpoint map in `server.ts` across telemetry, tickets, AI, payments, and admin | 2026-11-30 | 1.0 |
+
+## database
+
+Supabase PostgreSQL schema, RLS, and migrations.
+
+| Article | Summary | Updated | Score |
+|---------|---------|---------|-------|
+| [Supabase Schema & RLS](database/supabase-rls.md) | Core tables, atomic RPCs, and 8 migrations | 2026-11-30 | 1.0 |
+
+## payments
+
+PCI-DSS checkout and server-side payment verification.
+
+| Article | Summary | Updated | Score |
+|---------|---------|---------|-------|
+| [Stripe & PayPal Payments](payments/stripe-paypal.md) | Hosted Stripe Checkout, PayPal Orders v2, and tier separation | 2026-11-30 | 1.0 |
