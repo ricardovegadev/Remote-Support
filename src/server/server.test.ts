@@ -31,7 +31,7 @@ function startServerProcess(
   port: number,
   envOverrides: Record<string, string>
 ): ChildProcess {
-  return spawn('./node_modules/.bin/tsx', ['server.ts', `--port=${port}`], {
+  return spawn(process.execPath, ['./node_modules/tsx/dist/cli.mjs', 'server.ts', `--port=${port}`], {
     env: {
       ...process.env,
       DISABLE_HMR: 'true',
