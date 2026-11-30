@@ -2847,6 +2847,322 @@ test('ADR-08 + ADR-12: selective compatible dispatch (zero PII), OIDC sweep, 5m 
   }
 });
 
+test('Fase 5 HTTP: double closure evidence (consent + claim + mutual heartbeat) and repeat no-show tracking without pool PII', async () => {
+  const { sandboxTickets, sandboxNoShowRecords } = await import(
+    './services/ticketService.ts'
+  );
+  sandboxTickets.clear();
+  sandboxNoShowRecords.clear();
+
+  const { createServerApp } = await import('../../server.ts');
+  const operatorToken = 'op-token-fase5';
+  const adminToken = 'admin-token-fase5';
+  const app = createServerApp({
+    verifyOperatorToken: async (token: string) => {
+      if (token === operatorToken) {
+        return { userId: '00000000-0000-4000-8000-000000000505', role: 'technician' };
+      }
+      if (token === adminToken) {
+        return { userId: '00000000-0000-4000-8000-000000000501', role: 'admin' };
+      }
+      return null;
+    },
+  });
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Create & authorize Ticket 1
+    const create1 = await fetch(`${baseUrl}/api/tickets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Cliente Fase 5',
+        clientEmail: 'fase5-noshow@example.com',
+        birthDate: '1990-04-12',
+        termsAccepted: true,
+        category: 'Windows lento o bajo rendimiento',
+        osType: 'Windows',
+        serviceTier: 'session_30',
+        billingMode: 'one_time',
+        description: 'Equipo lento al abrir aplicaciones de oficina.',
+      }),
+    });
+    assert.equal(create1.status, 201);
+    const t1 = ((await create1.json()) as {
+      ticket: { id: string; ticket_code: string; client_session_token: string };
+    }).ticket;
+
+    const auth1 = await fetch(`${baseUrl}/api/payments/sandbox/dispatch-webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': t1.client_session_token,
+      },
+      body: JSON.stringify({
+        ticketCode: t1.ticket_code,
+        action: 'authorize',
+        gateway: 'stripe',
+      }),
+    });
+    assert.equal(auth1.status, 200);
+
+    // 2. Attempting close-resolved without consent/claim/heartbeats (as admin) -> 409 CLOSURE_EVIDENCE_INCOMPLETE
+    const earlyClose = await fetch(
+      `${baseUrl}/api/tickets/${t1.ticket_code}/close-resolved`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ resolutionNotes: 'Intento prematuro' }),
+      }
+    );
+    assert.equal(earlyClose.status, 409);
+    const earlyJson = (await earlyClose.json()) as {
+      code: string;
+      missingEvidence: string[];
+    };
+    assert.equal(earlyJson.code, 'CLOSURE_EVIDENCE_INCOMPLETE');
+    assert.ok(earlyJson.missingEvidence.includes('client_authorization_missing'));
+    assert.ok(earlyJson.missingEvidence.includes('technician_start_missing'));
+    assert.ok(earlyJson.missingEvidence.includes('mutual_heartbeat_missing'));
+
+    // 3. Record consent, technician claim, and heartbeats via /heartbeat
+    const stored1 = sandboxTickets.get(t1.ticket_code.toUpperCase())!;
+    stored1.consent_accepted = true;
+    stored1.consent_accepted_at = new Date().toISOString();
+    stored1.assigned_to = '00000000-0000-4000-8000-000000000505';
+    stored1.assigned_technician_id = '00000000-0000-4000-8000-000000000505';
+    stored1.assigned_technician_name = 'Carlos Ruiz';
+    stored1.claimed_at = new Date().toISOString();
+    stored1.status = 'in_progress';
+
+    const hbClient = await fetch(`${baseUrl}/api/tickets/${t1.ticket_code}/heartbeat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': t1.client_session_token,
+      },
+      body: JSON.stringify({ role: 'client', clientSessionToken: t1.client_session_token }),
+    });
+    assert.equal(hbClient.status, 200);
+
+    const hbTech = await fetch(`${baseUrl}/api/tickets/${t1.ticket_code}/heartbeat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${operatorToken}`,
+      },
+      body: JSON.stringify({ role: 'technician' }),
+    });
+    assert.equal(hbTech.status, 200);
+
+    // Overlap is < 3 min right now -> 409 insufficient_presence_duration
+    const shortClose = await fetch(
+      `${baseUrl}/api/tickets/${t1.ticket_code}/close-resolved`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${operatorToken}`,
+        },
+        body: JSON.stringify({ resolutionNotes: 'Sesión muy corta' }),
+      }
+    );
+    assert.equal(shortClose.status, 409);
+    const shortJson = (await shortClose.json()) as { missingEvidence: string[] };
+    assert.deepEqual(shortJson.missingEvidence, ['insufficient_presence_duration']);
+
+    // Simulate 5-minute mutual overlap
+    const nowMs = Date.now();
+    stored1.client_first_heartbeat_at = new Date(nowMs - 5 * 60_000).toISOString();
+    stored1.client_last_heartbeat_at = new Date(nowMs).toISOString();
+    stored1.technician_first_heartbeat_at = new Date(nowMs - 5 * 60_000).toISOString();
+    stored1.technician_last_heartbeat_at = new Date(nowMs).toISOString();
+
+    const validClose = await fetch(
+      `${baseUrl}/api/tickets/${t1.ticket_code}/close-resolved`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${operatorToken}`,
+        },
+        body: JSON.stringify({ resolutionNotes: 'Optimización completada.' }),
+      }
+    );
+    assert.equal(validClose.status, 200);
+    const validJson = (await validClose.json()) as {
+      success: boolean;
+      ticket: { status: string; closure_evidence_verified_at: string | null };
+    };
+    assert.equal(validJson.success, true);
+    assert.equal(validJson.ticket.status, 'pending_client_confirmation');
+    assert.ok(validJson.ticket.closure_evidence_verified_at);
+
+    // 4. Repeat No-Show tracking: mark no-show on Ticket A and Ticket B for same client
+    const createA = await fetch(`${baseUrl}/api/tickets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Cliente Ausente',
+        clientEmail: 'ausente-repeat@example.com',
+        birthDate: '1988-08-20',
+        termsAccepted: true,
+        category: 'Redes/Wi-Fi',
+        osType: 'Windows',
+        serviceTier: 'session_30',
+        billingMode: 'one_time',
+        description: 'No conecta a la red corporativa.',
+      }),
+    });
+    const tA = ((await createA.json()) as {
+      ticket: { ticket_code: string; client_session_token: string };
+    }).ticket;
+    await fetch(`${baseUrl}/api/payments/sandbox/dispatch-webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': tA.client_session_token,
+      },
+      body: JSON.stringify({ ticketCode: tA.ticket_code, action: 'authorize', gateway: 'stripe' }),
+    });
+
+    const ns1 = await fetch(`${baseUrl}/api/tickets/${tA.ticket_code}/no-show`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ reason: 'No respondió en 10 minutos' }),
+    });
+    assert.equal(ns1.status, 200);
+    const ns1Json = (await ns1.json()) as {
+      noShowCount: number;
+      isRepeatNoShow: boolean;
+      voided: boolean;
+      ticket: { payment_status: string; resolution_outcome: string };
+    };
+    assert.equal(ns1Json.noShowCount, 1);
+    assert.equal(ns1Json.isRepeatNoShow, false);
+    assert.equal(ns1Json.voided, true);
+    assert.equal(ns1Json.ticket.payment_status, 'voided');
+    assert.equal(ns1Json.ticket.resolution_outcome, 'client_absent');
+
+    // Idempotent second call on same ticket does not increment count
+    const ns1Dup = await fetch(`${baseUrl}/api/tickets/${tA.ticket_code}/no-show`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(ns1Dup.status, 200);
+    const ns1DupJson = (await ns1Dup.json()) as {
+      noShowCount: number;
+      alreadyRecorded: boolean;
+    };
+    assert.equal(ns1DupJson.alreadyRecorded, true);
+    assert.equal(ns1DupJson.noShowCount, 1);
+
+    // Second no-show ticket for same email -> triggers repeat flag (>= 2)
+    const createB = await fetch(`${baseUrl}/api/tickets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Cliente Ausente',
+        clientEmail: 'AUSENTE-REPEAT@example.com',
+        birthDate: '1988-08-20',
+        termsAccepted: true,
+        category: 'Redes/Wi-Fi',
+        osType: 'Windows',
+        serviceTier: 'session_30',
+        billingMode: 'one_time',
+        description: 'Segundo intento sin asistir.',
+      }),
+    });
+    const tB = ((await createB.json()) as {
+      ticket: { ticket_code: string };
+    }).ticket;
+
+    const ns2 = await fetch(`${baseUrl}/api/tickets/${tB.ticket_code}/no-show`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(ns2.status, 200);
+    const ns2Json = (await ns2.json()) as {
+      noShowCount: number;
+      isRepeatNoShow: boolean;
+    };
+    assert.equal(ns2Json.noShowCount, 2);
+    assert.equal(ns2Json.isRepeatNoShow, true);
+
+    // Third ticket created by same email -> marked repeat in pool without exposing PII
+    const createC = await fetch(`${baseUrl}/api/tickets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Cliente Ausente',
+        clientEmail: 'ausente-repeat@example.com',
+        birthDate: '1988-08-20',
+        termsAccepted: true,
+        category: 'Redes/Wi-Fi',
+        osType: 'Windows',
+        serviceTier: 'session_30',
+        billingMode: 'one_time',
+        description: 'Tercer ticket para verificar marcaje en bolsa.',
+      }),
+    });
+    assert.equal(createC.status, 201);
+    const tC = ((await createC.json()) as {
+      ticket: {
+        ticket_code: string;
+        client_session_token: string;
+        client_no_show_count: number;
+        is_repeat_no_show: boolean;
+      };
+    }).ticket;
+    assert.equal(tC.client_no_show_count, 2);
+    assert.equal(tC.is_repeat_no_show, true);
+
+    await fetch(`${baseUrl}/api/payments/sandbox/dispatch-webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': tC.client_session_token,
+      },
+      body: JSON.stringify({ ticketCode: tC.ticket_code, action: 'authorize', gateway: 'stripe' }),
+    });
+
+    const poolRes = await fetch(`${baseUrl}/api/operator/ticket-pool`, {
+      headers: { Authorization: `Bearer ${operatorToken}` },
+    });
+    assert.equal(poolRes.status, 200);
+    const poolJson = (await poolRes.json()) as {
+      pool: Array<Record<string, unknown>>;
+    };
+    const poolItem = poolJson.pool.find((p) => p.ticket_code === tC.ticket_code);
+    assert.ok(poolItem);
+    assert.equal(poolItem.client_no_show_count, 2);
+    assert.equal(poolItem.is_repeat_no_show, true);
+    assert.equal('client_email' in poolItem, false);
+    assert.equal('client_name' in poolItem, false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 
 
 

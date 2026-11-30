@@ -221,3 +221,13 @@ export function getDispatchExpiryMinutes(): number {
   const raw = Number(process.env.DISPATCH_EXPIRY_MINUTES ?? 15);
   return Number.isFinite(raw) && raw > 0 ? raw : 15;
 }
+
+export function getClosureMinPresenceMinutes(): number {
+  const raw = Number(process.env.CLOSURE_MIN_PRESENCE_MINUTES ?? 3);
+  return Number.isFinite(raw) && raw >= 0 ? raw : 3;
+}
+
+export function getNoShowRepeatThreshold(): number {
+  const raw = Number(process.env.NO_SHOW_REPEAT_THRESHOLD ?? 2);
+  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 2;
+}

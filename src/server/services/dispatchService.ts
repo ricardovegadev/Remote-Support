@@ -208,7 +208,7 @@ export async function notifyCompatibleTechnicians(
   return { notifiedCount };
 }
 
-async function voidGatewayAuthorizationForExpiredTicket(
+export async function voidGatewayAuthorizationForExpiredTicket(
   ticket: PayableTicket
 ): Promise<void> {
   const gateway = String(ticket.payment_gateway ?? '').toLowerCase();

@@ -1850,3 +1850,69 @@ test('Fase 1 RLS Isolation: technician PII guard, authorized-only non-PII pool p
   assert.equal(DEFAULT_SERVICE_PLANS.some((p) => p.slug === 'addon-priority-12'), false);
 });
 
+test('Fase 5: evaluateClosureEvidence enforces client consent, tech start, and configurable mutual heartbeat overlap', async () => {
+  const { evaluateClosureEvidence } = await import('./ticketLogic.ts');
+
+  const baseNow = Date.parse('2026-11-30T17:00:00.000Z');
+  const isoAt = (offsetMin: number) => new Date(baseNow + offsetMin * 60_000).toISOString();
+
+  // Missing all 3 pillars
+  const missingAll = evaluateClosureEvidence(
+    {
+      consent_accepted: false,
+      payment_status: 'pending',
+      assigned_to: null,
+      claimed_at: null,
+    },
+    { minPresenceMinutes: 3 }
+  );
+  assert.equal(missingAll.ok, false);
+  if (!missingAll.ok) {
+    assert.deepEqual(missingAll.missing, [
+      'client_authorization_missing',
+      'technician_start_missing',
+      'mutual_heartbeat_missing',
+    ]);
+  }
+
+  // Insufficient overlap (client 0..4m, tech 2..4m => 2m < 3m)
+  const shortOverlap = evaluateClosureEvidence(
+    {
+      consent_accepted: true,
+      payment_status: 'authorized',
+      assigned_technician_id: 'tech-1',
+      claimed_at: isoAt(0),
+      client_first_heartbeat_at: isoAt(0),
+      client_last_heartbeat_at: isoAt(4),
+      technician_first_heartbeat_at: isoAt(2),
+      technician_last_heartbeat_at: isoAt(4),
+    },
+    { minPresenceMinutes: 3 }
+  );
+  assert.equal(shortOverlap.ok, false);
+  if (!shortOverlap.ok) {
+    assert.deepEqual(shortOverlap.missing, ['insufficient_presence_duration']);
+    assert.equal(shortOverlap.presenceMinutes, 2);
+  }
+
+  // Valid double evidence (overlap 1..5m => 4m >= 3m)
+  const valid = evaluateClosureEvidence(
+    {
+      consent_accepted: true,
+      payment_status: 'authorized',
+      assigned_technician_id: 'tech-1',
+      claimed_at: isoAt(0),
+      client_first_heartbeat_at: isoAt(0),
+      client_last_heartbeat_at: isoAt(5),
+      technician_first_heartbeat_at: isoAt(1),
+      technician_last_heartbeat_at: isoAt(6),
+    },
+    { minPresenceMinutes: 3 }
+  );
+  assert.equal(valid.ok, true);
+  if (valid.ok) {
+    assert.equal(valid.presenceMinutes, 4);
+    assert.equal(valid.requiredMinutes, 3);
+  }
+});
+

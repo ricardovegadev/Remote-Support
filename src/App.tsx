@@ -1173,6 +1173,51 @@ export default function App() {
       target?.human_reviewed_by ??
       target?.assigned_technician_name ??
       'Especialista de soporte';
+
+    let verifiedAt: string | null = null;
+    if (target) {
+      try {
+        const headers = await getOperatorAuthHeaders();
+        const closeRes = await fetch(
+          `/api/tickets/${encodeURIComponent(target.ticket_code)}/close-resolved`,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ resolutionNotes }),
+          }
+        );
+        if (closeRes.status === 409 || closeRes.status === 403) {
+          const errJson = (await closeRes.json().catch(() => null)) as {
+            error?: string;
+          } | null;
+          setPersistenceError(
+            errJson?.error ??
+              'No se cumple la evidencia doble (autorización, inicio técnico y heartbeat mutuo) para cerrar el ticket.'
+          );
+          return;
+        }
+        if (closeRes.ok) {
+          const okJson = (await closeRes.json().catch(() => null)) as {
+            ticket?: { closure_evidence_verified_at?: string | null };
+          } | null;
+          verifiedAt = okJson?.ticket?.closure_evidence_verified_at ?? nowIso;
+        } else if (isSupabaseConfigured()) {
+          const errJson = (await closeRes.json().catch(() => null)) as {
+            error?: string;
+          } | null;
+          setPersistenceError(
+            errJson?.error ?? 'No se pudo verificar la evidencia doble de cierre.'
+          );
+          return;
+        }
+      } catch {
+        if (isSupabaseConfigured()) {
+          setPersistenceError('Error de red al verificar evidencia doble de cierre.');
+          return;
+        }
+      }
+    }
+
     const result = await supportAdapter.updateTicket(
       ticketId,
       {
@@ -1182,6 +1227,7 @@ export default function App() {
         resolved_at: null,
         human_reviewed_at: target?.human_reviewed_at ?? nowIso,
         human_reviewed_by: reviewer,
+        ...(verifiedAt ? { closure_evidence_verified_at: verifiedAt } : {}),
       },
       tickets
     );
@@ -1438,6 +1484,77 @@ export default function App() {
         actor_type: 'technician',
         actor_label: currentUser?.full_name ?? 'Administrador',
         action: 'Ejecutó auto-captura administrativa (ventana 48 h) y cerró el ticket',
+        target_ref: target.ticket_code,
+      })
+    );
+    setPersistenceError(null);
+  };
+
+  const handleMarkClientNoShow = async (
+    ticketId: string,
+    reason?: string
+  ): Promise<void> => {
+    const target = tickets.find((t) => t.id === ticketId);
+    if (!target) return;
+
+    let noShowCount = (target.client_no_show_count ?? 0) + 1;
+    let isRepeatNoShow = noShowCount >= 2;
+    try {
+      const headers = await getOperatorAuthHeaders();
+      const res = await fetch(
+        `/api/tickets/${encodeURIComponent(target.ticket_code)}/no-show`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ reason }),
+        }
+      );
+      if (res.ok) {
+        const data = (await res.json().catch(() => null)) as {
+          noShowCount?: number;
+          isRepeatNoShow?: boolean;
+        } | null;
+        if (typeof data?.noShowCount === 'number') noShowCount = data.noShowCount;
+        if (typeof data?.isRepeatNoShow === 'boolean') isRepeatNoShow = data.isRepeatNoShow;
+      } else if (isSupabaseConfigured()) {
+        const err = (await res.json().catch(() => null)) as { error?: string } | null;
+        setPersistenceError(err?.error ?? 'No se pudo registrar el no-show.');
+        return;
+      }
+    } catch {
+      if (isSupabaseConfigured()) {
+        setPersistenceError('Error de red al registrar no-show.');
+        return;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const updatedTickets = sortTicketsDeterministically(
+      tickets.map((t) =>
+        t.id === ticketId
+          ? {
+              ...t,
+              payment_status: t.payment_status === 'authorized' ? ('voided' as const) : t.payment_status,
+              status: t.payment_status === 'authorized' ? ('refunded' as const) : t.status,
+              resolution_outcome: 'client_absent' as const,
+              auto_capture_at: null,
+              no_show_marked_at: nowIso,
+              no_show_reason: reason ?? 'Cliente no se presentó a la sesión remota.',
+              client_no_show_count: noShowCount,
+              is_repeat_no_show: isRepeatNoShow,
+            }
+          : t
+      )
+    );
+    supportAdapter.saveTickets(updatedTickets);
+    setTickets(updatedTickets);
+    setPayouts((prev) => supportAdapter.cancelTechnicianPayoutForTicket(ticketId, prev));
+    setAuditLogs(
+      supportAdapter.appendAuditLog({
+        organization_id: target.organization_id,
+        actor_type: 'technician',
+        actor_label: currentUser?.full_name ?? 'Especialista',
+        action: `Registró no-show del cliente (acumulado: ${noShowCount})`,
         target_ref: target.ticket_code,
       })
     );
@@ -2879,6 +2996,7 @@ export default function App() {
             onResolveTicket={handleResolveTicket}
             onAutoCaptureTicket={handleAdminAutoCapture}
             onVoidAuthorizationTicket={handleAdminVoidAuthorization}
+            onMarkClientNoShow={handleMarkClientNoShow}
             onSettleTechnicianPayouts={handleSettleTechnicianPayouts}
             onReopenTicket={handleReopenTicket}
             onSendTechnicianMessage={(ticketId, text) =>

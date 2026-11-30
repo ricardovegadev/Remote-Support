@@ -22,6 +22,7 @@ import {
   canOperatorReadTicketPii,
   canReassignOrEscalateTicket,
   createPriceAdjustmentProposal,
+  evaluateClosureEvidence,
   normalizeCsatSubmission,
   projectUnassignedPoolTicket,
   validateHandoverNotes,
@@ -49,6 +50,7 @@ import type {
 import {
   createPublicTicketCode,
   extractRoomToken,
+  getClosureMinPresenceMinutes,
   getSupabaseAdmin,
   hasConfiguredSupabaseServer,
   HOST,
@@ -80,6 +82,11 @@ import {
   type PayableTicket,
 } from '../services/ticketService.ts';
 import { buildRequireSchedulerOidc } from '../core/schedulerAuth.ts';
+import {
+  getClientNoShowSummary,
+  recordClientNoShow,
+  recordTicketHeartbeatTimestamps,
+} from '../services/closureNoShowService.ts';
 import { runDispatchSweep } from '../services/dispatchService.ts';
 
 export interface TicketRouterDeps {
@@ -1919,6 +1926,8 @@ export function createTicketRouter({
           });
         }
 
+        await recordTicketHeartbeatTimestamps(ticket, role, nowIso);
+
         const supabase = getSupabaseAdmin();
 
         // Si el cliente vuelve dentro del plazo de 5 min en reconnecting_standby, reanuda automáticamente
@@ -2409,6 +2418,7 @@ export function createTicketRouter({
       ? 'high' : serviceTier === 'Optimización $29' || serviceTier === 'Pyme Esencial $39/mes' ? 'medium' : 'low';
     const nowIso = new Date().toISOString();
     const supabase = getSupabaseAdmin();
+    const noShowSummary = await getClientNoShowSummary(clientEmail);
     const ticket: PayableTicket = {
       id: randomUUID(),
       ticket_code: createPublicTicketCode(),
@@ -2449,6 +2459,8 @@ export function createTicketRouter({
       recovery_token: randomUUID(),
       reconnection_attempts: 0,
       diagnostic_snapshot: null,
+      client_no_show_count: noShowSummary.noShowCount,
+      is_repeat_no_show: noShowSummary.isRepeatNoShow,
       created_at: nowIso,
     };
 
@@ -2497,7 +2509,7 @@ export function createTicketRouter({
         const { data, error } = await supabase
           .from('tickets')
           .select(
-            'id,organization_id,organization_name,ticket_code,category,os_type,service_tier,priority,status,payment_status,assigned_to,assigned_technician_id,anonymized_at,created_at'
+            'id,organization_id,organization_name,ticket_code,category,os_type,service_tier,priority,status,payment_status,assigned_to,assigned_technician_id,anonymized_at,client_no_show_count,is_repeat_no_show,created_at'
           )
           .is('assigned_to', null)
           .is('assigned_technician_id', null)
@@ -2540,6 +2552,8 @@ export function createTicketRouter({
             assigned_to: row.assigned_to,
             assigned_technician_id: row.assigned_technician_id,
             anonymized_at: row.anonymized_at,
+            client_no_show_count: row.client_no_show_count,
+            is_repeat_no_show: row.is_repeat_no_show,
             created_at: row.created_at,
           })
         )
@@ -2664,12 +2678,21 @@ export function createTicketRouter({
         }
       }
 
+      const noShowSummary = operatorAuthorized
+        ? await getClientNoShowSummary(ticket.client_email)
+        : null;
       const { client_session_token: _secret, recovery_token: _recToken, ...safeTicket } = ticket;
       res.json({
         success: true,
         ticket: {
           ...safeTicket,
           ...assignedTechTrust,
+          ...(noShowSummary
+            ? {
+                client_no_show_count: noShowSummary.noShowCount,
+                is_repeat_no_show: noShowSummary.isRepeatNoShow,
+              }
+            : {}),
           client_session_token: roomTokenValid ? roomToken : '',
           ...(operatorAuthorized && ticket.recovery_token
             ? { recovery_token: ticket.recovery_token }
@@ -2944,6 +2967,205 @@ export function createTicketRouter({
         res.status(201).json({ success: true, ticket: data });
       } catch {
         res.status(500).json({ success: false, error: 'Error creando el reintento de solicitud.' });
+      }
+    }
+  );
+
+  // Fase 5: Cierre como resuelto exigiendo evidencia doble (consentimiento + inicio técnico + heartbeat mutuo)
+  router.post(
+    '/api/tickets/:code/close-resolved',
+    createRateLimiter(20, 60_000),
+    requireOperatorAuth,
+    async (req, res) => {
+      try {
+        const rawCode = String(req.params.code ?? '').trim();
+        const ticket = await loadTicketByCodeOrId(rawCode);
+        if (!ticket) {
+          res.status(404).json({ success: false, error: 'Ticket no encontrado.' });
+          return;
+        }
+        const operator = (req as OperatorAuthedRequest).operator;
+        const operatorRole = operator?.role ?? 'technician';
+        const operatorUserId = operator?.userId ?? null;
+        const isAllowedOperator =
+          operatorRole === 'owner' ||
+          operatorRole === 'admin' ||
+          operatorRole === 'supervisor' ||
+          (operatorUserId &&
+            (ticket.assigned_technician_id === operatorUserId ||
+              ticket.assigned_to === operatorUserId));
+        if (!isAllowedOperator) {
+          res.status(403).json({
+            success: false,
+            error: 'Solo el especialista asignado o administración puede solicitar el cierre del ticket.',
+          });
+          return;
+        }
+        if (
+          ticket.status === 'resolved' ||
+          ticket.status === 'refunded' ||
+          ticket.status === 'closed_hardware_fault'
+        ) {
+          res.status(409).json({
+            success: false,
+            error: 'El ticket ya se encuentra cerrado.',
+          });
+          return;
+        }
+
+        const minPresenceMinutes = getClosureMinPresenceMinutes();
+        const evidence = evaluateClosureEvidence(ticket, { minPresenceMinutes });
+        if (!evidence.ok) {
+          res.status(409).json({
+            success: false,
+            code: 'CLOSURE_EVIDENCE_INCOMPLETE',
+            error: evidence.error,
+            missingEvidence: evidence.missing,
+            presenceMinutes: evidence.presenceMinutes,
+            requiredMinutes: evidence.requiredMinutes,
+          });
+          return;
+        }
+
+        const resolutionNotes =
+          typeof req.body?.resolutionNotes === 'string' && req.body.resolutionNotes.trim()
+            ? req.body.resolutionNotes.trim().slice(0, 2000)
+            : ticket.resolution_notes ?? 'Incidencia resuelta con evidencia doble verificada.';
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const autoCaptureAt = new Date(nowMs + 48 * 3600 * 1000).toISOString();
+        const reviewerName =
+          ticket.human_reviewed_by ??
+          ticket.assigned_technician_name ??
+          'Especialista de soporte';
+
+        const patch: Record<string, unknown> = {
+          status: 'pending_client_confirmation',
+          resolution_notes: resolutionNotes,
+          auto_capture_at: ticket.auto_capture_at ?? autoCaptureAt,
+          closure_evidence_verified_at: nowIso,
+          human_reviewed_at: ticket.human_reviewed_at ?? nowIso,
+          human_reviewed_by: reviewerName,
+        };
+
+        const supabase = getSupabaseAdmin();
+        if (supabase) {
+          await applyResilientTicketUpdate(ticket.id, patch);
+          await supabase.from('audit_logs').insert({
+            organization_id: ticket.organization_id,
+            actor_type: 'technician',
+            actor_label: reviewerName,
+            action: `Cierre con evidencia doble verificada (${evidence.presenceMinutes.toFixed(1)} min >= ${evidence.requiredMinutes} min)`,
+            target_ref: ticket.ticket_code,
+          });
+        } else {
+          Object.assign(ticket, patch);
+          sandboxAuditLogs.unshift({
+            id: randomUUID(),
+            organization_id: ticket.organization_id,
+            actor_type: 'technician',
+            actor_label: reviewerName,
+            action: `Cierre con evidencia doble verificada (${evidence.presenceMinutes.toFixed(1)} min >= ${evidence.requiredMinutes} min)`,
+            target_ref: ticket.ticket_code,
+            created_at: nowIso,
+          });
+        }
+
+        res.json({
+          success: true,
+          ticket,
+          presenceMinutes: evidence.presenceMinutes,
+          requiredMinutes: evidence.requiredMinutes,
+        });
+      } catch {
+        res.status(500).json({
+          success: false,
+          error: 'Error verificando la evidencia doble de cierre.',
+        });
+      }
+    }
+  );
+
+  // Fase 5: Registro y marcaje de cliente "no se presentó" (no_show) + anulación $0
+  router.post(
+    '/api/tickets/:code/no-show',
+    createRateLimiter(20, 60_000),
+    requireOperatorAuth,
+    async (req, res) => {
+      try {
+        const rawCode = String(req.params.code ?? '').trim();
+        const ticket = await loadTicketByCodeOrId(rawCode);
+        if (!ticket) {
+          res.status(404).json({ success: false, error: 'Ticket no encontrado.' });
+          return;
+        }
+        const operator = (req as OperatorAuthedRequest).operator;
+        const operatorRole = operator?.role ?? 'technician';
+        const operatorUserId = operator?.userId ?? null;
+        const isAllowedOperator =
+          operatorRole === 'owner' ||
+          operatorRole === 'admin' ||
+          operatorRole === 'supervisor' ||
+          (operatorUserId &&
+            (ticket.assigned_technician_id === operatorUserId ||
+              ticket.assigned_to === operatorUserId));
+        if (!isAllowedOperator) {
+          res.status(403).json({
+            success: false,
+            error: 'Solo el especialista asignado o administración puede registrar no-show.',
+          });
+          return;
+        }
+        if (ticket.status === 'resolved' || ticket.payment_status === 'paid') {
+          res.status(409).json({
+            success: false,
+            error: 'No se puede marcar no-show sobre un ticket ya resuelto o cobrado.',
+          });
+          return;
+        }
+
+        const nowIso = new Date().toISOString();
+        const result = await recordClientNoShow({
+          ticket,
+          actorUserId: operatorUserId,
+          reason: typeof req.body?.reason === 'string' ? req.body.reason : null,
+          nowIso,
+        });
+
+        const actorLabel =
+          ticket.assigned_technician_name || operatorRole.toUpperCase();
+        const supabase = getSupabaseAdmin();
+        if (supabase) {
+          await supabase.from('audit_logs').insert({
+            organization_id: ticket.organization_id,
+            actor_type: operatorRole === 'technician' ? 'technician' : 'admin',
+            actor_label: actorLabel,
+            action: `Marcó no-show del cliente (total acumulado: ${result.noShowCount}${result.isRepeatNoShow ? ' · REINCIDENTE' : ''})`,
+            target_ref: ticket.ticket_code,
+          });
+        } else {
+          sandboxAuditLogs.unshift({
+            id: randomUUID(),
+            organization_id: ticket.organization_id,
+            actor_type: operatorRole === 'technician' ? 'technician' : 'admin',
+            actor_label: actorLabel,
+            action: `Marcó no-show del cliente (total acumulado: ${result.noShowCount}${result.isRepeatNoShow ? ' · REINCIDENTE' : ''})`,
+            target_ref: ticket.ticket_code,
+            created_at: nowIso,
+          });
+        }
+
+        res.json({
+          success: true,
+          ticketCode: ticket.ticket_code,
+          ...result,
+          ticket,
+        });
+      } catch {
+        res.status(500).json({
+          success: false,
+          error: 'Error registrando el no-show del cliente.',
+        });
       }
     }
   );
