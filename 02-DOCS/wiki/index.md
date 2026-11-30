@@ -26,6 +26,8 @@ Spec-Driven Development configuration and non-negotiables.
 | [Plan: Atomic Dispatch & Scheduler](sdd/plans/atomic-dispatch-scheduler.md) | Technical blueprint, SQL migration, and Slice 1–4 map | 2026-11-30 | 1.0 |
 | [Spec: Closure Evidence & No-Show](sdd/specs/closure-evidence-no-show.md) | Clarified WHAT/WHY for Phase 5 (double closure evidence + repeat no-show control) | 2026-11-30 | 1.0 |
 | [Plan: Closure Evidence & No-Show](sdd/plans/closure-evidence-no-show.md) | Technical blueprint, SQL migration, and Slice 1–4 map | 2026-11-30 | 1.0 |
+| [Spec: Auto-Capture 48h & Scheduler](sdd/specs/auto-capture-48h-scheduler.md) | Clarified WHAT/WHY for Phase 7 (48h auto-capture, dispute/evidence guards, OIDC) | 2026-11-30 | 1.0 |
+| [Plan: Auto-Capture 48h & Scheduler](sdd/plans/auto-capture-48h-scheduler.md) | Technical blueprint, SQL migration, and Slice 1–3 map | 2026-11-30 | 1.0 |
 
 ## operations
 

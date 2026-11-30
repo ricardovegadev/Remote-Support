@@ -143,6 +143,7 @@ export interface ServerAppDeps {
     text: string;
   }) => void;
   dispatchNowFn?: () => number;
+  autoCaptureNowFn?: () => number;
   /** Número explícito de saltos de proxy confiables para pruebas/Cloud Run (nunca booleano) */
   trustProxyHops?: number;
   /** Solo inyección controlada para pruebas automatizadas de Fase 2 */
@@ -230,4 +231,9 @@ export function getClosureMinPresenceMinutes(): number {
 export function getNoShowRepeatThreshold(): number {
   const raw = Number(process.env.NO_SHOW_REPEAT_THRESHOLD ?? 2);
   return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 2;
+}
+
+export function getPayoutReleaseHoldHours(): number {
+  const raw = Number(process.env.PAYOUT_RELEASE_HOLD_HOURS ?? 48);
+  return Number.isFinite(raw) && raw >= 0 ? raw : 48;
 }

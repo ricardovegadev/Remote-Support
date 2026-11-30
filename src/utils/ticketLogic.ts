@@ -16,6 +16,7 @@ import type {
   PaymentStatus,
   PriceAdjustmentProposal,
   RemoteSessionRecord,
+  ResolutionOutcome,
   ServiceTier,
   SupportTicket,
   TechnicianAvailability,
@@ -2269,6 +2270,138 @@ export function evaluateClosureEvidence(
     ok: true,
     presenceMinutes,
     requiredMinutes,
+  };
+}
+
+export type AutoCaptureBlockReason =
+  | 'not_pending_confirmation'
+  | 'not_authorized'
+  | 'not_due'
+  | 'disputed'
+  | 'incomplete_evidence'
+  | 'gateway_window_expired';
+
+export interface AutoCaptureCandidateInput extends ClosureEvidenceInput {
+  status: TicketStatus | string;
+  payment_status: PaymentStatus | string;
+  payment_gateway?: string | null;
+  authorized_at?: string | null;
+  payment_authorization_expires_at?: string | null;
+  auto_capture_at?: string | null;
+  client_confirmed_at?: string | null;
+  disputed_at?: string | null;
+  dispute_reason?: string | null;
+  resolution_outcome?: ResolutionOutcome | string | null;
+  closure_evidence_verified_at?: string | null;
+  created_at?: string | null;
+}
+
+export type AutoCaptureCandidateResult =
+  | {
+      eligible: true;
+      amountUsd: number;
+    }
+  | {
+      eligible: false;
+      reason: AutoCaptureBlockReason;
+      error: string;
+    };
+
+/**
+ * Fase 7: Evalúa si un ticket en pending_client_confirmation es elegible para
+ * autocaptura automática tras 48h, bloqueando estrictamente cualquier caso con
+ * disputa activa o evidencia doble incompleta.
+ */
+export function evaluateAutoCaptureCandidate(
+  ticket: AutoCaptureCandidateInput,
+  options: {
+    authoritativeAmountUsd: number | null;
+    minPresenceMinutes: number;
+    nowMs?: number;
+  }
+): AutoCaptureCandidateResult {
+  const nowMs = options.nowMs ?? Date.now();
+
+  if (ticket.status !== 'pending_client_confirmation') {
+    return {
+      eligible: false,
+      reason: 'not_pending_confirmation',
+      error: 'El ticket no está en espera de confirmación del cliente.',
+    };
+  }
+  if (ticket.payment_status !== 'authorized') {
+    return {
+      eligible: false,
+      reason: 'not_authorized',
+      error: 'El ticket no tiene una pre-autorización vigente.',
+    };
+  }
+  if (
+    ticket.disputed_at ||
+    (typeof ticket.dispute_reason === 'string' && ticket.dispute_reason.trim().length > 0) ||
+    (ticket.resolution_outcome && ticket.resolution_outcome !== 'resolved')
+  ) {
+    return {
+      eligible: false,
+      reason: 'disputed',
+      error: 'Autocaptura bloqueada por disputa o garantía activa.',
+    };
+  }
+
+  if (!ticket.closure_evidence_verified_at) {
+    const evidence = evaluateClosureEvidence(ticket, {
+      minPresenceMinutes: options.minPresenceMinutes,
+    });
+    if (!evidence.ok) {
+      return {
+        eligible: false,
+        reason: 'incomplete_evidence',
+        error: evidence.error,
+      };
+    }
+  }
+
+  const autoCaptureMs = ticket.auto_capture_at
+    ? Date.parse(ticket.auto_capture_at)
+    : Number.NaN;
+  if (!Number.isFinite(autoCaptureMs) || nowMs < autoCaptureMs) {
+    return {
+      eligible: false,
+      reason: 'not_due',
+      error: 'La ventana de 48h para autocaptura aún no vence.',
+    };
+  }
+
+  const gatewayCheck = evaluateCaptureEligibility({
+    ticket: {
+      status: ticket.status,
+      payment_status: ticket.payment_status,
+      payment_gateway: ticket.payment_gateway,
+      authorized_at: ticket.authorized_at,
+      payment_authorization_expires_at: ticket.payment_authorization_expires_at,
+      auto_capture_at: ticket.auto_capture_at,
+      client_confirmed_at: ticket.client_confirmed_at,
+      disputed_at: ticket.disputed_at,
+      resolution_outcome: ticket.resolution_outcome,
+      created_at: ticket.created_at,
+    },
+    actor: 'admin',
+    parsedRating: null,
+    authoritativeAmountUsd: options.authoritativeAmountUsd,
+    nowMs,
+  });
+
+  if (!gatewayCheck.eligible) {
+    return {
+      eligible: false,
+      reason: 'gateway_window_expired',
+      error: gatewayCheck.error,
+    };
+  }
+
+  return {
+    eligible: true,
+    amountUsd: gatewayCheck.amountUsd,
   };
 }
 

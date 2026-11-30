@@ -175,6 +175,7 @@ export interface TechnicianPayoutRecord {
   platform_net_usd: number;
   status: TechnicianPayoutStatus;
   warranty_releases_at: string;
+  available_at?: string | null;
   payout_batch_reference?: string | null;
   paid_out_at?: string | null;
   created_at: string;
@@ -328,6 +329,8 @@ export interface UnassignedPoolTicket {
   created_at: string;
   client_no_show_count?: number;
   is_repeat_no_show?: boolean;
+  auto_captured_at?: string | null;
+  payout_available_at?: string | null;
 }
 
 export interface SupportTicket {
@@ -413,6 +416,8 @@ export interface SupportTicket {
   no_show_reason?: string | null;
   client_no_show_count?: number;
   is_repeat_no_show?: boolean;
+  auto_captured_at?: string | null;
+  payout_available_at?: string | null;
 }
 
 export interface UserAccountProfile {
