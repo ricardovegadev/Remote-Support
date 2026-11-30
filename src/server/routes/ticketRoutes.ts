@@ -79,6 +79,8 @@ import {
   sandboxTickets,
   type PayableTicket,
 } from '../services/ticketService.ts';
+import { buildRequireSchedulerOidc } from '../core/schedulerAuth.ts';
+import { runDispatchSweep } from '../services/dispatchService.ts';
 
 export interface TicketRouterDeps {
   deps: ServerAppDeps;
@@ -2766,5 +2768,185 @@ export function createTicketRouter({
     }
     res.status(201).json({ success: true, ticket: data });
   });
+
+  // ADR-08 + ADR-12: Barrido periódico de despacho (OIDC Cloud Scheduler + idempotencia)
+  const requireSchedulerOidc = buildRequireSchedulerOidc(deps);
+  router.post(
+    '/api/internal/dispatch-sweep',
+    createRateLimiter(20, 60_000),
+    requireSchedulerOidc,
+    async (req, res) => {
+      try {
+        const nowMs =
+          !isProduction &&
+          typeof req.body?.nowMs === 'number' &&
+          Number.isFinite(req.body.nowMs)
+            ? req.body.nowMs
+            : undefined;
+        const headerJob = req.headers['x-cloudscheduler-jobname'];
+        const headerTime = req.headers['x-cloudscheduler-scheduletime'];
+        const idempotencyKey =
+          typeof req.body?.idempotencyKey === 'string' && req.body.idempotencyKey.trim()
+            ? req.body.idempotencyKey.trim()
+            : typeof headerJob === 'string' && typeof headerTime === 'string'
+              ? `${headerJob}:${headerTime}`
+              : undefined;
+
+        const summary = await runDispatchSweep({
+          deps,
+          nowMs,
+          idempotencyKey,
+        });
+        res.json({ ok: true, ...summary });
+      } catch {
+        res.status(500).json({ ok: false, error: 'Error ejecutando barrido de despacho.' });
+      }
+    }
+  );
+
+  // ADR-08: Reintentar solicitud tras expiración $0 creando nuevo ticket pre-llenado
+  router.post(
+    '/api/tickets/:code/retry',
+    createRateLimiter(12, 60_000),
+    async (req, res) => {
+      try {
+        const rawCode = String(req.params.code ?? '').trim();
+        if (!isValidTicketCode(rawCode)) {
+          res.status(400).json({ success: false, error: 'Código de ticket inválido.' });
+          return;
+        }
+        const roomToken = extractRoomToken(req);
+        const original = await loadPayableTicket(rawCode);
+        if (!original || !roomToken || !safeTokenEquals(roomToken, original.client_session_token)) {
+          res.status(403).json({
+            success: false,
+            error: 'Acceso denegado: token de sala inválido.',
+          });
+          return;
+        }
+        if (original.payment_status !== 'voided') {
+          res.status(409).json({
+            success: false,
+            error: 'Solo se puede reintentar una solicitud expirada o anulada.',
+          });
+          return;
+        }
+
+        const nowIso = new Date().toISOString();
+        const newTicket: PayableTicket = {
+          id: randomUUID(),
+          organization_id: original.organization_id,
+          organization_name: original.organization_name,
+          ticket_code: createPublicTicketCode(),
+          category: original.category,
+          os_type: original.os_type,
+          client_name: original.client_name,
+          client_email: original.client_email,
+          client_birth_date: original.client_birth_date,
+          is_adult_verified: original.is_adult_verified,
+          terms_accepted_at: original.terms_accepted_at,
+          terms_version: original.terms_version,
+          marketing_opt_in: original.marketing_opt_in,
+          client_session_token: randomBytes(32).toString('hex'),
+          service_tier: original.service_tier,
+          billing_mode: original.billing_mode,
+          subscription_status: 'none',
+          priority: original.priority,
+          problem_description: original.problem_description,
+          ai_diagnosis: original.ai_diagnosis,
+          ai_diagnosis_summary: original.ai_diagnosis_summary,
+          payment_status: 'pending',
+          status: 'waiting_payment',
+          payment_reference: null,
+          paid_at: null,
+          stripe_subscription_id: null,
+          assigned_to: null,
+          assigned_technician_id: null,
+          assigned_technician_name: null,
+          assigned_technician_specialty: null,
+          rustdesk_id: null,
+          agent_type: original.agent_type,
+          agent_downloaded: false,
+          consent_accepted: original.consent_accepted,
+          consent_accepted_at: original.consent_accepted_at,
+          anonymized_at: null,
+          retried_from_ticket_id: original.id,
+          created_at: nowIso,
+        };
+
+        const supabase = getSupabaseAdmin();
+        if (!supabase) {
+          if (isProduction) {
+            res.status(503).json({ success: false, error: 'Persistencia no configurada.' });
+            return;
+          }
+          sandboxTickets.set(newTicket.ticket_code.toUpperCase(), newTicket);
+          sandboxMessages.set(newTicket.id, []);
+          sandboxAuditLogs.unshift({
+            id: randomUUID(),
+            organization_id: original.organization_id,
+            actor_type: 'client',
+            actor_label: 'Cliente',
+            action: `Reintentó solicitud desde ${original.ticket_code} → ${newTicket.ticket_code}`,
+            target_ref: newTicket.ticket_code,
+            created_at: nowIso,
+          });
+          res.status(201).json({ success: true, mode: 'sandbox', ticket: newTicket });
+          return;
+        }
+
+        const { data, error } = await supabase
+          .from('tickets')
+          .insert({
+            id: newTicket.id,
+            organization_id: newTicket.organization_id,
+            organization_name: newTicket.organization_name,
+            ticket_code: newTicket.ticket_code,
+            category: newTicket.category,
+            os_type: newTicket.os_type,
+            client_name: newTicket.client_name,
+            client_email: newTicket.client_email,
+            client_birth_date: newTicket.client_birth_date,
+            is_adult_verified: newTicket.is_adult_verified,
+            terms_accepted_at: newTicket.terms_accepted_at,
+            terms_version: newTicket.terms_version,
+            marketing_opt_in: newTicket.marketing_opt_in,
+            client_session_token: newTicket.client_session_token,
+            service_tier: newTicket.service_tier,
+            billing_mode: newTicket.billing_mode,
+            subscription_status: newTicket.subscription_status,
+            priority: newTicket.priority,
+            problem_description: newTicket.problem_description,
+            ai_diagnosis: newTicket.ai_diagnosis,
+            ai_diagnosis_summary: newTicket.ai_diagnosis_summary,
+            payment_status: newTicket.payment_status,
+            status: newTicket.status,
+            agent_type: newTicket.agent_type,
+            agent_downloaded: false,
+            consent_accepted: newTicket.consent_accepted,
+            consent_accepted_at: newTicket.consent_accepted_at,
+            retried_from_ticket_id: newTicket.retried_from_ticket_id,
+          })
+          .select('*')
+          .single();
+
+        if (error || !data) {
+          res.status(500).json({ success: false, error: 'No fue posible crear el reintento de solicitud.' });
+          return;
+        }
+        await supabase.from('audit_logs').insert({
+          organization_id: original.organization_id,
+          actor_type: 'client',
+          actor_label: 'Cliente',
+          action: `Reintentó solicitud desde ${original.ticket_code} → ${newTicket.ticket_code}`,
+          target_ref: newTicket.ticket_code,
+        });
+        res.status(201).json({ success: true, ticket: data });
+      } catch {
+        res.status(500).json({ success: false, error: 'Error creando el reintento de solicitud.' });
+      }
+    }
+  );
+
   return { router, runReconnectionSweep };
 }

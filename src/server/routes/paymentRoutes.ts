@@ -28,6 +28,7 @@ import {
   getPublicBaseUrl,
   normalizeSecret,
 } from '../services/paymentService.ts';
+import { notifyCompatibleTechnicians } from '../services/dispatchService.ts';
 import {
   calculateServerNetPayout,
   estimateServerGatewayFeeUsd,
@@ -536,6 +537,9 @@ export function createPaymentRouter({
 
       if (isManualAuthorized && paymentIntentId) {
         await markTicketAuthorized(ticket, paymentIntentId, 'stripe', session.id);
+        await notifyCompatibleTechnicians(ticket, 'initial', deps).catch((err) =>
+          console.error('[dispatch] initial notify warning:', err)
+        );
         res.json({
           success: true,
           verified: true,
@@ -849,6 +853,9 @@ export function createPaymentRouter({
           return;
         }
         await markTicketAuthorized(ticket, authorization.id, 'paypal', authData.id ?? orderId);
+        await notifyCompatibleTechnicians(ticket, 'initial', deps).catch((err) =>
+          console.error('[dispatch] initial notify warning:', err)
+        );
         res.json({
           success: true,
           mode: 'live',
@@ -1607,6 +1614,11 @@ export function createPaymentRouter({
         authorizedAt,
         authorizationExpiresAt,
       });
+      if (req.body?.markPendingConfirmation !== true) {
+        await notifyCompatibleTechnicians(ticket, 'initial', deps).catch((err) =>
+          console.error('[dispatch] initial notify warning:', err)
+        );
+      }
       if (req.body?.markPendingConfirmation === true) {
         const stored = sandboxTickets.get(ticket.ticket_code.toUpperCase());
         if (stored) {

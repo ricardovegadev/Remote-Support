@@ -2646,6 +2646,207 @@ test('Bloque 1 (Anti-spoofing Cloud Run IP + persistent quota consumer): rotatin
   }
 });
 
+test('ADR-08 + ADR-12: selective compatible dispatch (zero PII), OIDC sweep, 5m idempotent reminder, 15m $0 void, and retry new ticket', async () => {
+  process.env.PAYMENTS_MODE = 'sandbox';
+  const sentEmails: Array<{
+    kind: string;
+    to: string;
+    ticketCode: string;
+    subject: string;
+    text: string;
+  }> = [];
+  let fakeNowMs = Date.parse('2026-11-30T18:00:00.000Z');
+
+  const { createServerApp } = await import('../../server.ts');
+  const app = createServerApp({
+    dispatchNowFn: () => fakeNowMs,
+    verifySchedulerOidcToken: async (token) => ({
+      valid: token === 'valid-scheduler-oidc-token',
+      email: 'scheduler@test.iam.gserviceaccount.com',
+      audience: 'https://remotesupport365.com',
+    }),
+    dispatchTechnicians: [
+      {
+        userId: 'tech-mac-avail',
+        email: 'mac-tech@example.com',
+        availabilityStatus: 'available',
+        acceptingRequests: true,
+        specialties: ['Soporte macOS'],
+      },
+      {
+        userId: 'tech-win-only',
+        email: 'win-tech@example.com',
+        availabilityStatus: 'available',
+        acceptingRequests: true,
+        specialties: ['Windows & BSOD'],
+      },
+      {
+        userId: 'tech-mac-busy',
+        email: 'busy-tech@example.com',
+        availabilityStatus: 'busy',
+        acceptingRequests: true,
+        specialties: ['Soporte macOS'],
+      },
+    ],
+    onDispatchEmailSent: (ev) => {
+      sentEmails.push(ev);
+    },
+  });
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    // 1. Create a Mac ticket with sensitive PII
+    const createRes = await fetch(`${baseUrl}/api/tickets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        category: 'Sistema Operativo/Lentitud',
+        osType: 'Mac',
+        clientName: 'Ana Secreta',
+        clientEmail: 'ana.secreta@cliente.com',
+        birthDate: '1990-05-10',
+        serviceTier: 'session_30',
+        billingMode: 'one_time',
+        description: 'Mi MacBook va muy lento desde ayer y necesita revisión.',
+        termsAccepted: true,
+        marketingOptIn: false,
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()) as {
+      ticket: { id: string; ticket_code: string; client_session_token: string };
+    };
+    const ticketCode = created.ticket.ticket_code;
+    const roomToken = created.ticket.client_session_token;
+
+    // 2. Pre-authorize via sandbox webhook -> triggers initial compatible dispatch (zero PII)
+    const authRes = await fetch(`${baseUrl}/api/payments/sandbox/dispatch-webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': roomToken,
+      },
+      body: JSON.stringify({
+        ticketCode,
+        gateway: 'stripe',
+        action: 'authorize',
+        authorizedAt: new Date(fakeNowMs).toISOString(),
+      }),
+    });
+    assert.equal(authRes.status, 200);
+    assert.equal(sentEmails.length, 1);
+    assert.equal(sentEmails[0].kind, 'initial');
+    assert.equal(sentEmails[0].to, 'mac-tech@example.com');
+    assert.ok(!sentEmails[0].text.includes('Ana Secreta'));
+    assert.ok(!sentEmails[0].text.includes('ana.secreta@cliente.com'));
+
+    // 3. OIDC fail-closed checks (401 missing, 403 invalid)
+    const missingOidc = await fetch(`${baseUrl}/api/internal/dispatch-sweep`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nowMs: fakeNowMs + 6 * 60_000 }),
+    });
+    assert.equal(missingOidc.status, 401);
+
+    const badOidc = await fetch(`${baseUrl}/api/internal/dispatch-sweep`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer invalid-token',
+      },
+      body: JSON.stringify({ nowMs: fakeNowMs + 6 * 60_000 }),
+    });
+    assert.equal(badOidc.status, 403);
+
+    // 4. Sweep at +6 min -> sends 1 reminder; second sweep with same idempotencyKey is skipped
+    const sweep1 = await fetch(`${baseUrl}/api/internal/dispatch-sweep`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer valid-scheduler-oidc-token',
+      },
+      body: JSON.stringify({
+        nowMs: fakeNowMs + 6 * 60_000,
+        idempotencyKey: 'job-run-t6',
+      }),
+    });
+    assert.equal(sweep1.status, 200);
+    const sweep1Json = (await sweep1.json()) as {
+      remindersSent: number;
+      expiredVoided: number;
+      skippedIdempotent: boolean;
+    };
+    assert.equal(sweep1Json.remindersSent, 1);
+    assert.equal(sweep1Json.expiredVoided, 0);
+    assert.equal(sweep1Json.skippedIdempotent, false);
+
+    const sweep1Dup = await fetch(`${baseUrl}/api/internal/dispatch-sweep`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer valid-scheduler-oidc-token',
+      },
+      body: JSON.stringify({
+        nowMs: fakeNowMs + 6 * 60_000,
+        idempotencyKey: 'job-run-t6',
+      }),
+    });
+    const sweep1DupJson = (await sweep1Dup.json()) as { skippedIdempotent: boolean };
+    assert.equal(sweep1DupJson.skippedIdempotent, true);
+
+    // 5. Sweep at +16 min -> auto-void $0 + client email
+    const sweep2 = await fetch(`${baseUrl}/api/internal/dispatch-sweep`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer valid-scheduler-oidc-token',
+      },
+      body: JSON.stringify({
+        nowMs: fakeNowMs + 16 * 60_000,
+        idempotencyKey: 'job-run-t16',
+      }),
+    });
+    assert.equal(sweep2.status, 200);
+    const sweep2Json = (await sweep2.json()) as { expiredVoided: number };
+    assert.equal(sweep2Json.expiredVoided, 1);
+    const clientEmail = sentEmails.find((e) => e.kind === 'expired_client');
+    assert.ok(clientEmail);
+    assert.equal(clientEmail.to, 'ana.secreta@cliente.com');
+
+    // 6. Retry creates a NEW pre-filled ticket leaving original voided
+    const retryRes = await fetch(`${baseUrl}/api/tickets/${ticketCode}/retry`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': roomToken,
+      },
+    });
+    assert.equal(retryRes.status, 201);
+    const retryJson = (await retryRes.json()) as {
+      ticket: {
+        id: string;
+        ticket_code: string;
+        payment_status: string;
+        status: string;
+        retried_from_ticket_id: string;
+        os_type: string;
+      };
+    };
+    assert.notEqual(retryJson.ticket.ticket_code, ticketCode);
+    assert.equal(retryJson.ticket.payment_status, 'pending');
+    assert.equal(retryJson.ticket.status, 'waiting_payment');
+    assert.equal(retryJson.ticket.retried_from_ticket_id, created.ticket.id);
+    assert.equal(retryJson.ticket.os_type, 'Mac');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 
 
 
