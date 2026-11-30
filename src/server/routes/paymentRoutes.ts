@@ -4,6 +4,7 @@ import type Stripe from 'stripe';
 import { evaluateCaptureEligibility } from '../../utils/ticketLogic.ts';
 import {
   extractRoomToken,
+  getPayoutReleaseHoldHours,
   getSupabaseAdmin,
   hasConfiguredSupabaseServer,
   HOST,
@@ -21,6 +22,8 @@ import {
 } from '../core/config.ts';
 import { resolveOperatorFromRequest } from '../core/auth.ts';
 import { createRateLimiter } from '../core/rateLimit.ts';
+import { buildRequireSchedulerOidc } from '../core/schedulerAuth.ts';
+import { runAutoCaptureSweep } from '../services/autoCaptureService.ts';
 import {
   createStripeClient,
   fetchPayPalAccessToken,
@@ -1195,19 +1198,26 @@ export function createPaymentRouter({
 
         const techId = ticket.assigned_technician_id ?? ticket.assigned_to;
         if (techId) {
-          await supabase.from('technician_payouts').insert({
-            organization_id: ticket.organization_id,
-            ticket_id: ticket.id,
-            technician_id: techId,
-            payment_gateway: gateway,
-            gross_amount_usd: breakdown.grossUsd,
-            gateway_fee_usd: breakdown.gatewayFeeUsd,
-            net_amount_usd: breakdown.netAmountUsd,
-            commission_percent: breakdown.commissionPercent,
-            payout_amount_usd: breakdown.technicianNetUsd,
-            platform_net_usd: breakdown.platformNetUsd,
-            status: 'pending',
-          });
+          const payoutAvailableAtIso = new Date(
+            Date.now() + getPayoutReleaseHoldHours() * 3600 * 1000
+          ).toISOString();
+          await supabase.from('technician_payouts').upsert(
+            {
+              organization_id: ticket.organization_id,
+              ticket_id: ticket.id,
+              technician_id: techId,
+              payment_gateway: gateway,
+              gross_amount_usd: breakdown.grossUsd,
+              gateway_fee_usd: breakdown.gatewayFeeUsd,
+              net_amount_usd: breakdown.netAmountUsd,
+              commission_percent: breakdown.commissionPercent,
+              payout_amount_usd: breakdown.technicianNetUsd,
+              platform_net_usd: breakdown.platformNetUsd,
+              status: 'pending',
+              available_at: payoutAvailableAtIso,
+            },
+            { onConflict: 'ticket_id', ignoreDuplicates: true }
+          );
         }
       } else if (ticket && !isProduction) {
         const stored = sandboxTickets.get(ticket.ticket_code.toUpperCase());
@@ -1749,5 +1759,44 @@ export function createPaymentRouter({
     }
     res.json({ success: true, gateway: 'stripe', verifiedViaWebhook: true });
   });
+
+  // Fase 7 + ADR-12: Barrido automático de autocaptura 48h y liberación de payouts (Cloud Scheduler OIDC)
+  const requireSchedulerOidc = buildRequireSchedulerOidc(deps);
+  router.post(
+    '/api/internal/auto-capture-sweep',
+    createRateLimiter(20, 60_000),
+    requireSchedulerOidc,
+    async (req, res) => {
+      try {
+        const nowMs =
+          !isProduction &&
+          typeof req.body?.nowMs === 'number' &&
+          Number.isFinite(req.body.nowMs)
+            ? req.body.nowMs
+            : undefined;
+        const headerJob = req.headers['x-cloudscheduler-jobname'];
+        const headerTime = req.headers['x-cloudscheduler-scheduletime'];
+        const idempotencyKey =
+          typeof req.body?.idempotencyKey === 'string' && req.body.idempotencyKey.trim()
+            ? req.body.idempotencyKey.trim()
+            : typeof headerJob === 'string' && typeof headerTime === 'string'
+              ? `${headerJob}:${headerTime}`
+              : undefined;
+
+        const summary = await runAutoCaptureSweep({
+          deps,
+          nowMs,
+          idempotencyKey,
+        });
+        res.json({ ok: true, ...summary });
+      } catch {
+        res.status(500).json({
+          ok: false,
+          error: 'Error ejecutando barrido de autocaptura 48h.',
+        });
+      }
+    }
+  );
+
   return router;
 }
