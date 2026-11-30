@@ -1,0 +1,422 @@
+{
+  "schemaVersion": 1,
+  "id": "20261130-153332-onboarding-transaction-antigravity",
+  "createdAt": "2026-11-30T15:33:32.049Z",
+  "operation": "onboarding-transaction",
+  "target": "antigravity",
+  "cwd": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support",
+  "cliVersion": "onboarding",
+  "entries": [
+    {
+      "path": ".antigravity/AGENTS.md",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/.rsc-state.json",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/analyze",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/asdd",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/automation-strategy",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/clarify",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/connect-tool",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/constitution",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/debug",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/decision-challenge",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/deprecation",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/design",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/fable-operator",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/ftd",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/harness",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/idea-refinement",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/implement",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/init",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/orient",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/parallel",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/plan",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/react",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/review",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/sdd-init",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/security-audit",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/ship",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/simplify-code",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/source-grounded-development",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/specify",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/suggest",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/tasks",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/tidy",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/unslop",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/ux",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/verify",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".antigravity/rsc/worktrees",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".gitignore",
+      "existed": true,
+      "kind": "file",
+      "contentPath": "files\\.gitignore"
+    },
+    {
+      "path": ".rsc.json",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/.base-versions.json",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/.no-context7",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/.no-trunk-open",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/.version",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/auto-update.mjs",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/memslop-offer.mjs",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/analyze",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/asdd",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/automation-strategy",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/clarify",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/connect-tool",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/constitution",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/debug",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/decision-challenge",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/deprecation",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/design",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/fable-operator",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/ftd",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/harness",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/idea-refinement",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/implement",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/init",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/orient",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/parallel",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/plan",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/react",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/review",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/sdd-init",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/security-audit",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/ship",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/simplify-code",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/source-grounded-development",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/specify",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/suggest",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/tasks",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/tidy",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/unslop",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/ux",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/verify",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/skills/worktrees",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": "02-DOCS/wiki/harness/decisions.md",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": "02-DOCS/wiki/harness/installation-plan.md",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": "02-DOCS/wiki/harness/user-profile.md",
+      "existed": false,
+      "kind": "missing"
+    },
+    {
+      "path": ".rsc/.no-emoji",
+      "existed": false,
+      "kind": "missing"
+    }
+  ]
+}
