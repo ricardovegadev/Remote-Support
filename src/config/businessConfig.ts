@@ -8,6 +8,7 @@ import type {
   ServiceTierConfig,
   TechnicianCommissionTier,
 } from '../types/support';
+import { PRICING_CONFIG, getSpecialistCommissionPercent } from './pricing';
 
 function readEnvNumber(key: string, fallback: number, min = 0): number {
   const raw =
@@ -33,37 +34,37 @@ const DEFAULT_FEE_CONFIG: BusinessFeeConfig = {
 
 const DEFAULT_SERVICE_TIERS: ServiceTierConfig[] = [
   {
-    id: 'Express $15',
-    priceUsd: 15,
-    eyebrow: 'Sesión Única Temporal · Inicio Rápido',
-    summary: 'Asistencia puntual para incidencias cotidianas, sujeta a disponibilidad.',
+    id: 'session_30',
+    priceUsd: PRICING_CONFIG.plans.session_30.priceUsd,
+    eyebrow: 'Sesión Base · Hasta 30 min',
+    summary: PRICING_CONFIG.plans.session_30.description.es,
     features: [
       'Impresoras y escáneres',
       'Correo Outlook / Microsoft 365',
-      'Instalación y configuración rápida',
+      'Wi-Fi, red y configuración rápida',
     ],
   },
   {
-    id: 'Optimización $29',
-    priceUsd: 29,
+    id: 'session_50',
+    priceUsd: PRICING_CONFIG.plans.session_50.priceUsd,
     recommended: true,
-    eyebrow: 'Rendimiento Integral',
-    summary: 'Deja tu equipo rápido, limpio y protegido en una sola sesión supervisada.',
+    eyebrow: 'Rendimiento Integral · Hasta 50 min',
+    summary: PRICING_CONFIG.plans.session_50.description.es,
     features: [
-      'Limpieza profunda Windows / macOS',
+      'Limpieza profunda en Windows',
       'Eliminación de malware y procesos lentos',
       'Optimización de arranque y actualizaciones',
     ],
   },
   {
-    id: 'Avanzado $39',
-    priceUsd: 39,
-    eyebrow: 'Soporte Especializado',
-    summary: 'Intervención avanzada para conectividad, respaldos y entornos críticos.',
+    id: 'session_60',
+    priceUsd: PRICING_CONFIG.plans.session_60.priceUsd,
+    eyebrow: 'Soporte Complejo · Hasta 60 min',
+    summary: PRICING_CONFIG.plans.session_60.description.es,
     features: [
-      'Configuración de redes Wi-Fi y VPN',
-      'Respaldos críticos y migración de datos',
-      'Diagnóstico avanzado de sistema',
+      'Pantallazos azules (BSOD) y fallos críticos',
+      'Configuración de VPN corporativa',
+      'Recuperación de archivos y respaldos',
     ],
   },
 ];
@@ -140,43 +141,32 @@ const DEFAULT_SAAS_PLANS: SaasPlanConfig[] = [
 const DEFAULT_COMMISSION_TIERS: TechnicianCommissionTier[] = [
   {
     id: 'base',
-    label: 'Nivel Base',
+    label: 'Tarifa Base',
     minIncidents: 0,
-    maxIncidents: 25,
-    rangeLabel: '0 – 25 incidencias/mes',
-    commissionPercent: 65,
-    description:
-      'Participación inicial sobre el neto para especialistas independientes verificados y en período supervisado.',
-  },
-  {
-    id: 'pro',
-    label: 'Nivel Pro',
-    minIncidents: 26,
-    maxIncidents: 100,
-    rangeLabel: '26 – 100 incidencias/mes',
-    commissionPercent: 75,
-    description:
-      'Desbloqueado al superar 25 incidencias resueltas en el mes calendario con auditoría conforme.',
-  },
-  {
-    id: 'senior',
-    label: 'Nivel Senior',
-    minIncidents: 101,
-    maxIncidents: 250,
-    rangeLabel: '101 – 250 incidencias/mes',
-    commissionPercent: 80,
-    description:
-      'Para especialistas independientes de alto volumen con SLA y calificación consistentes.',
-  },
-  {
-    id: 'elite',
-    label: 'Nivel Elite',
-    minIncidents: 251,
     maxIncidents: null,
-    rangeLabel: '251 – 500+ incidencias/mes',
-    commissionPercent: 85,
+    rangeLabel: 'Estándar sobre neto resuelto',
+    commissionPercent: PRICING_CONFIG.commission.basePercent,
+    description: `${PRICING_CONFIG.commission.calculationBasis.es} para especialistas independientes verificados.`,
+  },
+  {
+    id: 'incentive_fast',
+    label: 'Incentivo Alta Demanda (4.0–4.7★)',
+    minIncidents: 0,
+    maxIncidents: null,
+    rangeLabel: `Respuesta ≤ ${PRICING_CONFIG.commission.fastResponseTargetMinutes} min · 4.0–4.7★`,
+    commissionPercent: PRICING_CONFIG.commission.incentiveMinPercent,
     description:
-      'Máxima participación sobre el neto para referentes de la red Remote Support 365.',
+      'Incentivo sobre el neto en franjas de alta demanda con respuesta rápida y calificación 4.0–4.7★.',
+  },
+  {
+    id: 'incentive_elite',
+    label: 'Incentivo Alta Demanda (4.8–5.0★)',
+    minIncidents: 0,
+    maxIncidents: null,
+    rangeLabel: `Respuesta ≤ ${PRICING_CONFIG.commission.fastResponseTargetMinutes} min · 4.8–5.0★`,
+    commissionPercent: PRICING_CONFIG.commission.incentiveMaxPercent,
+    description:
+      'Incentivo máximo sobre el neto en franjas de alta demanda con respuesta rápida y calificación 4.8–5.0★.',
   },
 ];
 
@@ -193,11 +183,23 @@ export function buildServerBusinessConfig(): BusinessConfig {
 
   const serviceTiers: ServiceTierConfig[] = DEFAULT_SERVICE_TIERS.map((tier) => {
     const envPrice =
-      tier.id === 'Express $15'
-        ? readEnvNumber('BUSINESS_TIER_EXPRESS_USD', tier.priceUsd, 1)
-        : tier.id === 'Optimización $29'
-          ? readEnvNumber('BUSINESS_TIER_OPTIMIZATION_USD', tier.priceUsd, 1)
-          : readEnvNumber('BUSINESS_TIER_ADVANCED_USD', tier.priceUsd, 1);
+      tier.id === 'session_30'
+        ? readEnvNumber(
+            'BUSINESS_TIER_SESSION_30_USD',
+            readEnvNumber('BUSINESS_TIER_EXPRESS_USD', tier.priceUsd, 1),
+            1
+          )
+        : tier.id === 'session_50'
+          ? readEnvNumber(
+              'BUSINESS_TIER_SESSION_50_USD',
+              readEnvNumber('BUSINESS_TIER_OPTIMIZATION_USD', tier.priceUsd, 1),
+              1
+            )
+          : readEnvNumber(
+              'BUSINESS_TIER_SESSION_60_USD',
+              readEnvNumber('BUSINESS_TIER_ADVANCED_USD', tier.priceUsd, 1),
+              1
+            );
     return {
       ...tier,
       priceUsd: envPrice,
@@ -223,11 +225,9 @@ export function buildServerBusinessConfig(): BusinessConfig {
     const commissionPercent =
       tier.id === 'base'
         ? readEnvNumber('BUSINESS_COMMISSION_BASE_PCT', tier.commissionPercent, 1)
-        : tier.id === 'pro'
-          ? readEnvNumber('BUSINESS_COMMISSION_PRO_PCT', tier.commissionPercent, 1)
-          : tier.id === 'senior'
-            ? readEnvNumber('BUSINESS_COMMISSION_SENIOR_PCT', tier.commissionPercent, 1)
-            : readEnvNumber('BUSINESS_COMMISSION_ELITE_PCT', tier.commissionPercent, 1);
+        : tier.id === 'incentive_fast'
+          ? readEnvNumber('BUSINESS_COMMISSION_INCENTIVE_MIN_PCT', tier.commissionPercent, 1)
+          : readEnvNumber('BUSINESS_COMMISSION_INCENTIVE_MAX_PCT', tier.commissionPercent, 1);
     return {
       ...tier,
       commissionPercent: Math.min(95, Math.max(1, commissionPercent)),
@@ -309,6 +309,12 @@ export function subscribeBusinessConfig(listener: (config: BusinessConfig) => vo
   };
 }
 
+const LEGACY_ONE_TIME_PRICES: Record<string, number> = {
+  'Express $15': 15,
+  'Optimización $29': 29,
+  'Avanzado $39': 39,
+};
+
 export function getConfiguredTierPriceUsd(
   tier: ServiceTier | string,
   billingMode?: 'one_time' | 'pyme_monthly',
@@ -319,6 +325,10 @@ export function getConfiguredTierPriceUsd(
     if (billingMode && billingMode !== 'one_time') return null;
     return oneTimeMatch.priceUsd;
   }
+  if (tier in LEGACY_ONE_TIME_PRICES) {
+    if (billingMode && billingMode !== 'one_time') return null;
+    return LEGACY_ONE_TIME_PRICES[tier];
+  }
   const pymeMatch = config.pymePlans.find((p) => p.serviceTier === tier);
   if (pymeMatch) {
     if (billingMode && billingMode !== 'pyme_monthly') return null;
@@ -328,17 +338,42 @@ export function getConfiguredTierPriceUsd(
 }
 
 export function getConfiguredCommissionTier(
-  monthlyResolvedCount: number,
+  monthlyResolvedCountOrPerf:
+    | number
+    | {
+        ratingStars?: number;
+        avgResponseMinutes?: number;
+        highDemandEligible?: boolean;
+      } = 0,
   config: BusinessConfig = activeBusinessConfig
 ): TechnicianCommissionTier {
-  const safeCount = Number.isFinite(monthlyResolvedCount)
-    ? Math.max(0, Math.floor(monthlyResolvedCount))
-    : 0;
-  const tiers = [...config.commissionTiers].sort((a, b) => b.minIncidents - a.minIncidents);
-  for (const tier of tiers) {
-    if (safeCount >= tier.minIncidents) return tier;
+  const baseTier =
+    config.commissionTiers.find((t) => t.id === 'base') ??
+    config.commissionTiers[0] ??
+    DEFAULT_COMMISSION_TIERS[0];
+
+  if (typeof monthlyResolvedCountOrPerf === 'object' && monthlyResolvedCountOrPerf !== null) {
+    const resolvedPct = getSpecialistCommissionPercent(monthlyResolvedCountOrPerf);
+    if (resolvedPct >= PRICING_CONFIG.commission.incentiveMaxPercent) {
+      return (
+        config.commissionTiers.find((t) => t.id === 'incentive_elite') ?? {
+          ...DEFAULT_COMMISSION_TIERS[2],
+          commissionPercent: resolvedPct,
+        }
+      );
+    }
+    if (resolvedPct >= PRICING_CONFIG.commission.incentiveMinPercent) {
+      return (
+        config.commissionTiers.find((t) => t.id === 'incentive_fast') ?? {
+          ...DEFAULT_COMMISSION_TIERS[1],
+          commissionPercent: resolvedPct,
+        }
+      );
+    }
+    return baseTier;
   }
-  return config.commissionTiers[0] ?? DEFAULT_COMMISSION_TIERS[0];
+
+  return baseTier;
 }
 
 /**

@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useLanguage } from '../context/LanguageContext';
 
 interface RailSection {
   id: string;
-  label: string;
+  label: { es: string; en: string };
 }
 
 const RAIL_SECTIONS: RailSection[] = [
-  { id: 'hero', label: 'Inicio' },
-  { id: 'diagnostico', label: 'Diagnóstico' },
-  { id: 'como-funciona', label: 'Cómo funciona' },
-  { id: 'servicios', label: 'Soluciones' },
-  { id: 'planes-empresas', label: 'Planes' },
-  { id: 'faq', label: 'FAQ' },
+  { id: 'hero', label: { es: 'Inicio', en: 'Home' } },
+  { id: 'diagnostico', label: { es: 'Diagnóstico', en: 'Diagnosis' } },
+  { id: 'como-funciona', label: { es: 'Cómo funciona', en: 'How it works' } },
+  { id: 'servicios', label: { es: 'Soluciones', en: 'Solutions' } },
+  { id: 'planes-empresas', label: { es: 'Planes', en: 'Pricing' } },
+  { id: 'faq', label: { es: 'FAQ', en: 'FAQ' } },
 ];
 
 interface ScrollProgressRailProps {
@@ -27,6 +28,8 @@ const DEFAULT_RATIOS = RAIL_SECTIONS.map((_, idx) =>
  * Updates line scale (`scaleY`) and luminous tip position at 60 fps via passive scroll + requestAnimationFrame.
  */
 export function ScrollProgressRail({ containerRef }: ScrollProgressRailProps) {
+  const { language } = useLanguage();
+  const isEn = language === 'en';
   const desktopTrackRef = useRef<HTMLDivElement | null>(null);
   const desktopFillRef = useRef<HTMLDivElement | null>(null);
   const desktopTipRef = useRef<HTMLDivElement | null>(null);
@@ -200,7 +203,11 @@ export function ScrollProgressRail({ containerRef }: ScrollProgressRailProps) {
       {/* Desktop & Tablet (>= 768px): Discreet left vertical progress rail with interactive section nodes */}
       <nav
         data-testid="scroll-progress-rail"
-        aria-label="Progreso de lectura y navegación por secciones"
+        aria-label={
+          isEn
+            ? 'Reading progress and section navigation'
+            : 'Progreso de lectura y navegación por secciones'
+        }
         className="hidden md:flex fixed left-1.5 lg:left-3 xl:left-5 top-28 bottom-20 z-30 w-4 lg:w-5 flex-col items-center pointer-events-none select-none"
       >
         <div
@@ -230,6 +237,7 @@ export function ScrollProgressRail({ containerRef }: ScrollProgressRailProps) {
             const topPercent = `${(sectionRatios[idx] * 100).toFixed(2)}%`;
             const isReached = idx < reachedCount;
             const isCurrent = idx === activeIndex;
+            const label = section.label[language];
 
             return (
               <button
@@ -239,7 +247,7 @@ export function ScrollProgressRail({ containerRef }: ScrollProgressRailProps) {
                 data-reached={isReached ? 'true' : 'false'}
                 data-active={isCurrent ? 'true' : 'false'}
                 onClick={() => handleJumpToSection(section.id)}
-                aria-label={`Ir a ${section.label}`}
+                aria-label={isEn ? `Go to ${label}` : `Ir a ${label}`}
                 aria-current={isCurrent ? 'location' : undefined}
                 style={{ top: topPercent }}
                 className="group pointer-events-auto absolute left-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-6 rounded-full flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] cursor-pointer"
@@ -256,7 +264,7 @@ export function ScrollProgressRail({ containerRef }: ScrollProgressRailProps) {
 
                 {/* Hover / Focus Tooltip Label */}
                 <span className="pointer-events-none absolute left-full ml-2.5 px-2.5 py-1 rounded-lg bg-[#0B1528] dark:bg-[#132544] dark:border dark:border-[#2C4775] text-white text-[11px] font-semibold tracking-wide whitespace-nowrap opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 group-focus-visible:opacity-100 group-focus-visible:translate-x-0 transition-all duration-150 shadow-md">
-                  {section.label}
+                  {label}
                 </span>
               </button>
             );
@@ -264,24 +272,24 @@ export function ScrollProgressRail({ containerRef }: ScrollProgressRailProps) {
         </div>
       </nav>
 
-      {/* Mobile (< 768px): Ultra-thin vertical rail tucked along left-1.5 with zero text nodes & 0px overflow */}
+      {/* Mobile (< 768px): Ultra-thin vertical rail tucked flush along left edge with zero text collision */}
       <div
         data-testid="scroll-progress-rail-mobile"
         aria-hidden="true"
-        className="md:hidden fixed left-1.5 top-24 bottom-16 z-30 w-[2px] pointer-events-none select-none"
+        className="md:hidden fixed left-0.5 top-20 bottom-16 z-30 w-[2px] pointer-events-none select-none"
       >
         <div
           ref={mobileTrackRef}
-          className="relative w-[2px] h-full rounded-full bg-slate-200/90 dark:bg-[#243B63]"
+          className="relative w-[2px] h-full rounded-full bg-slate-200/80 dark:bg-[#243B63]"
         >
           <div
             ref={mobileFillRef}
-            className="absolute inset-0 w-[2px] rounded-full bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#10B981] origin-top will-change-transform"
+            className="absolute inset-0 w-[2px] rounded-full bg-gradient-to-b from-[#2563EB] to-[#10B981] origin-top will-change-transform"
             style={{ transform: 'scaleY(0)' }}
           />
           <div
             ref={mobileTipRef}
-            className="absolute top-0 left-1/2 -mt-1 w-2 h-2 rounded-full bg-[#10B981] ring-1 ring-white dark:ring-[#060D1A] scroll-rail-tip-pulse will-change-transform"
+            className="absolute top-0 left-1/2 -mt-0.5 w-1.5 h-1.5 rounded-full bg-[#10B981] ring-1 ring-white dark:ring-[#060D1A] will-change-transform"
             style={{ transform: 'translate3d(-50%, 0px, 0)' }}
           />
         </div>

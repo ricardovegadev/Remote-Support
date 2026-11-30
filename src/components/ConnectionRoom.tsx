@@ -2052,7 +2052,7 @@ export function ConnectionRoom({
                 <p className="text-xs text-slate-300">
                   {ticket.assigned_technician_name
                     ? `${ticket.assigned_technician_specialty ?? 'Especialista Verificado'} · Nunca te pediremos contraseñas bancarias ni códigos 2FA. Cierra o desconecta RustDesk para cortar el acceso al instante.`
-                    : 'El primer especialista certificado disponible atenderá tu solicitud en cuanto esté disponible.'}
+                    : 'El primer especialista verificado disponible atenderá tu solicitud en cuanto esté disponible.'}
                 </p>
               </div>
             </div>
@@ -2330,13 +2330,13 @@ export function ConnectionRoom({
                             </span>
                           </div>
                           <p className="text-xs text-slate-600 leading-relaxed">
-                            Garantía de resolución: si el problema técnico no puede resolverse en sesión, gestionamos el reembolso conforme a nuestra{' '}
+                            Garantía de pre-autorización: solo se captura tras confirmar la solución; si el problema técnico no puede resolverse en sesión, liberamos la retención a $0 USD conforme a nuestra{' '}
                             <button
                               type="button"
                               onClick={() => onOpenLegalDoc?.('refunds')}
                               className="font-semibold text-[#2563EB] hover:underline"
                             >
-                              Política de Reembolsos
+                              Política de Garantía y Reembolsos
                             </button>
                             .
                           </p>

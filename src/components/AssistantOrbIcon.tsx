@@ -60,7 +60,7 @@ export function AssistantOrbIcon({
           <linearGradient id={ringGradId} x1="0%" y1="0%" x2="100%" y2="100%">
             <stop offset="0%" stopColor="#93C5FD" />
             <stop offset="55%" stopColor="#38BDF8" />
-            <stop offset="100%" stopColor="#34D399" />
+            <stop offset="100%" stopColor="#2563EB" />
           </linearGradient>
         </defs>
 
@@ -79,7 +79,7 @@ export function AssistantOrbIcon({
             strokeDasharray="34 18 12 24"
             opacity="0.88"
           />
-          <circle cx="24" cy="2.5" r="2.1" fill="#34D399" />
+          <circle cx="24" cy="2.5" r="2.1" fill="#60A5FA" />
         </g>
 
         {/* Counter-rotating subtle inner guide ring */}
@@ -144,7 +144,7 @@ export function AssistantOrbIcon({
             width="2.4"
             height="12"
             rx="1.2"
-            fill={isReady ? '#6EE7B7' : '#FFFFFF'}
+            fill={isReady ? '#BAE6FD' : '#FFFFFF'}
             className="animate-orb-bar"
             style={{
               animationDuration: isThinking ? '0.65s' : '1.65s',
@@ -168,7 +168,7 @@ export function AssistantOrbIcon({
       </svg>
 
       {showOnlineBadge && (
-        <span className="absolute -bottom-0.5 -right-0.5 z-20 w-3 h-3 rounded-full bg-[#10B981] ring-2 ring-white" />
+        <span className="absolute -bottom-0.5 -right-0.5 z-20 w-2.5 h-2.5 md:w-3 md:h-3 rounded-full bg-[#10B981] ring-2 ring-white" />
       )}
     </span>
   );

@@ -138,8 +138,8 @@ create table if not exists public.tickets (
     )),
   os_type text not null
     check (os_type in ('Windows', 'Mac', 'Linux', 'Mobile')),
-  service_tier text not null default 'Express $15'
-    check (service_tier in ('Express $15', 'Optimización $29', 'Avanzado $39', 'Pyme Esencial $39/mes', 'Pyme Corporativo $79/mes')),
+  service_tier text not null default 'session_30'
+    check (service_tier in ('session_30', 'session_50', 'session_60', 'Express $15', 'Optimización $29', 'Avanzado $39', 'Pyme Esencial $39/mes', 'Pyme Corporativo $79/mes')),
   billing_mode text not null default 'one_time'
     check (billing_mode in ('one_time', 'pyme_monthly')),
   priority text not null default 'medium'
@@ -236,7 +236,7 @@ create table if not exists public.client_devices (
   rustdesk_id text not null check (rustdesk_id ~ '^[0-9]{9}$'),
   agent_type text not null default 'installed' check (agent_type in ('temporary', 'installed')),
   service_tier text not null default 'Pyme Corporativo $79/mes'
-    check (service_tier in ('Express $15', 'Optimización $29', 'Avanzado $39', 'Pyme Esencial $39/mes', 'Pyme Corporativo $79/mes')),
+    check (service_tier in ('session_30', 'session_50', 'session_60', 'Express $15', 'Optimización $29', 'Avanzado $39', 'Pyme Esencial $39/mes', 'Pyme Corporativo $79/mes')),
   plan_name text not null default 'Pyme Corporativo $79/mes',
   is_online boolean not null default true,
   last_seen_at timestamptz not null default now(),
@@ -306,7 +306,7 @@ begin
     add constraint tickets_resolution_outcome_check
     check (resolution_outcome is null or resolution_outcome in ('resolved', 'software_unresolved', 'hardware_fault', 'client_absent'));
 
-  alter table public.tickets alter column service_tier set default 'Express $15';
+  alter table public.tickets alter column service_tier set default 'session_30';
   alter table public.tickets drop constraint if exists tickets_category_check;
   alter table public.tickets
     add constraint tickets_category_check
@@ -336,7 +336,7 @@ begin
   alter table public.tickets drop constraint if exists tickets_service_tier_check;
   alter table public.tickets
     add constraint tickets_service_tier_check
-    check (service_tier in ('Express $15', 'Optimización $29', 'Avanzado $39', 'Pyme Esencial $39/mes', 'Pyme Corporativo $79/mes'));
+    check (service_tier in ('session_30', 'session_50', 'session_60', 'Express $15', 'Optimización $29', 'Avanzado $39', 'Pyme Esencial $39/mes', 'Pyme Corporativo $79/mes'));
 
   alter table public.tickets drop constraint if exists tickets_billing_mode_check;
   alter table public.tickets
@@ -359,7 +359,7 @@ begin
   alter table public.client_devices drop constraint if exists client_devices_service_tier_check;
   alter table public.client_devices
     add constraint client_devices_service_tier_check
-    check (service_tier in ('Express $15', 'Optimización $29', 'Avanzado $39', 'Pyme Esencial $39/mes', 'Pyme Corporativo $79/mes'));
+    check (service_tier in ('session_30', 'session_50', 'session_60', 'Express $15', 'Optimización $29', 'Avanzado $39', 'Pyme Esencial $39/mes', 'Pyme Corporativo $79/mes'));
 end $$;
 
 create unique index if not exists idx_tickets_payment_reference
@@ -1526,8 +1526,8 @@ create table if not exists public.payments (
   provider text not null check (provider in ('stripe', 'paypal', 'sandbox')),
   provider_reference text not null,
   amount_usd numeric(10, 2) not null check (amount_usd >= 0),
-  commission_percent integer not null default 65
-    check (commission_percent in (65, 75, 80, 85)),
+  commission_percent integer not null default 55
+    check (commission_percent >= 0 and commission_percent <= 95),
   technician_payout_usd numeric(10, 2) not null default 0 check (technician_payout_usd >= 0),
   platform_fee_usd numeric(10, 2) not null default 0 check (platform_fee_usd >= 0),
   status text not null default 'paid'
@@ -1567,8 +1567,8 @@ create table if not exists public.technician_payouts (
   gross_amount_usd numeric(10, 2) not null default 0 check (gross_amount_usd >= 0),
   gateway_fee_usd numeric(10, 2) not null default 0 check (gateway_fee_usd >= 0),
   net_amount_usd numeric(10, 2) not null default 0 check (net_amount_usd >= 0),
-  commission_percent integer not null default 65
-    check (commission_percent in (65, 75, 80, 85)),
+  commission_percent integer not null default 55
+    check (commission_percent >= 0 and commission_percent <= 95),
   payout_amount_usd numeric(10, 2) not null default 0 check (payout_amount_usd >= 0),
   platform_net_usd numeric(10, 2) not null default 0 check (platform_net_usd >= 0),
   status text not null default 'pending'
@@ -2037,8 +2037,456 @@ grant select (
   diagnostic_snapshot
 ) on public.tickets to authenticated;
 
+-- ============================================================================
+-- Fase 1: Blindaje RLS Marketplace & Bolsa Preautorizada (Paridad SI-04)
+-- ============================================================================
+create or replace function public.is_org_staff_manager(p_org_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, public
+as $$
+  select auth.uid() is not null and (
+    exists (
+      select 1
+      from public.organization_members om
+      where om.organization_id = p_org_id
+        and om.user_id = auth.uid()
+        and om.status = 'active'
+        and om.role in ('owner', 'admin', 'supervisor')
+    )
+    or exists (
+      select 1
+      from public.profiles p
+      where p.id = auth.uid()
+        and p.role = 'admin'
+    )
+  );
+$$;
+
+revoke all on function public.is_org_staff_manager(uuid) from public, anon;
+grant execute on function public.is_org_staff_manager(uuid) to authenticated;
+
+drop policy if exists "tickets_org_member_all" on public.tickets;
+drop policy if exists "tickets_select_org_members" on public.tickets;
+create policy "tickets_select_org_members" on public.tickets
+  for select to authenticated
+  using (
+    organization_id is not null
+    and (
+      public.is_org_staff_manager(organization_id)
+      or (
+        public.is_org_member(organization_id)
+        and (
+          assigned_to = (select auth.uid())
+          or assigned_technician_id = (select auth.uid())
+        )
+      )
+    )
+  );
+
+drop policy if exists "ticket_messages_org_member_all" on public.ticket_messages;
+drop policy if exists "ticket_messages_org_member_select" on public.ticket_messages;
+drop policy if exists "ticket_messages_org_member_insert" on public.ticket_messages;
+
+create policy "ticket_messages_org_member_select" on public.ticket_messages
+  for select to authenticated using (
+    exists (
+      select 1
+      from public.tickets t
+      where t.id = ticket_messages.ticket_id
+        and t.organization_id is not null
+        and (
+          public.is_org_staff_manager(t.organization_id)
+          or (
+            public.is_org_member(t.organization_id)
+            and (
+              t.assigned_to = (select auth.uid())
+              or t.assigned_technician_id = (select auth.uid())
+            )
+          )
+        )
+    )
+  );
+
+create policy "ticket_messages_org_member_insert" on public.ticket_messages
+  for insert to authenticated with check (
+    sender_role = 'technician'
+    and exists (
+      select 1
+      from public.tickets t
+      where t.id = ticket_messages.ticket_id
+        and t.organization_id is not null
+        and (
+          public.is_org_staff_manager(t.organization_id)
+          or (
+            public.is_org_member(t.organization_id)
+            and (
+              t.assigned_to = (select auth.uid())
+              or t.assigned_technician_id = (select auth.uid())
+            )
+          )
+        )
+    )
+  );
+
+drop policy if exists "remote_sessions_select_members" on public.remote_sessions;
+create policy "remote_sessions_select_members" on public.remote_sessions
+  for select to authenticated
+  using (
+    organization_id is not null
+    and (
+      public.is_org_staff_manager(organization_id)
+      or (
+        public.is_org_member(organization_id)
+        and (
+          technician_id = (select auth.uid())
+          or exists (
+            select 1
+            from public.tickets t
+            where t.id = remote_sessions.ticket_id
+              and (
+                t.assigned_to = (select auth.uid())
+                or t.assigned_technician_id = (select auth.uid())
+              )
+          )
+        )
+      )
+    )
+  );
+
+create or replace function public.get_unassigned_ticket_pool()
+returns table (
+  id uuid,
+  organization_id uuid,
+  organization_name text,
+  ticket_code text,
+  category text,
+  os_type text,
+  service_tier text,
+  price_usd numeric,
+  priority text,
+  status text,
+  payment_status text,
+  created_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = pg_catalog, public
+as $$
+  select
+    t.id,
+    t.organization_id,
+    t.organization_name,
+    t.ticket_code,
+    t.category,
+    t.os_type,
+    t.service_tier,
+    case
+      when t.service_tier = 'session_60' then 50::numeric
+      when t.service_tier = 'session_50' then 40::numeric
+      when t.service_tier = 'session_30' then 25::numeric
+      when t.service_tier = 'Pyme Corporativo $79/mes' then 79::numeric
+      when t.service_tier = 'Pyme Esencial $39/mes' then 39::numeric
+      when t.service_tier = 'Avanzado $39' then 39::numeric
+      when t.service_tier = 'Optimización $29' then 29::numeric
+      when t.service_tier = 'Express $15' then 15::numeric
+      when t.service_tier ilike '%79%' then 79::numeric
+      when t.service_tier ilike '%50%' then 50::numeric
+      when t.service_tier ilike '%40%' then 40::numeric
+      when t.service_tier ilike '%39%' then 39::numeric
+      when t.service_tier ilike '%29%' then 29::numeric
+      when t.service_tier ilike '%25%' then 25::numeric
+      else 15::numeric
+    end as price_usd,
+    t.priority,
+    t.status,
+    t.payment_status,
+    t.created_at
+  from public.tickets t
+  where auth.uid() is not null
+    and t.organization_id is not null
+    and public.is_org_member(t.organization_id)
+    and t.assigned_to is null
+    and t.assigned_technician_id is null
+    and t.anonymized_at is null
+    and t.status = 'ready_to_connect'
+    and t.payment_status = 'authorized'
+  order by t.created_at asc;
+$$;
+
+revoke all on function public.get_unassigned_ticket_pool() from public, anon;
+grant execute on function public.get_unassigned_ticket_pool() to authenticated;
+
+create or replace function public.claim_ticket_atomically(
+  p_ticket_id uuid,
+  p_tech_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_caller_id uuid := auth.uid();
+  v_tech_name text;
+  v_tech_specialty text;
+  v_specialties text[];
+  v_target_os text;
+  v_ticket public.tickets%rowtype;
+begin
+  if v_caller_id is null then
+    return jsonb_build_object(
+      'claimed', false,
+      'reason', 'Sesión autenticada requerida para reclamar tickets.'
+    );
+  end if;
+
+  if p_tech_id is distinct from v_caller_id then
+    if not exists (
+      select 1
+      from public.tickets t
+      join public.organization_members om
+        on om.organization_id = t.organization_id
+      where t.id = p_ticket_id
+        and om.user_id = v_caller_id
+        and om.status = 'active'
+        and om.role in ('owner', 'admin', 'supervisor')
+    ) then
+      return jsonb_build_object(
+        'claimed', false,
+        'reason', 'Solo puedes asignarte tickets a tu propia cuenta de especialista.'
+      );
+    end if;
+  end if;
+
+  select
+    coalesce(tp.full_name, p.full_name, 'Técnico Asignado'),
+    coalesce(array_to_string(tp.specialties, ' · '), p.specialty, 'Especialista Verificado'),
+    coalesce(tp.specialties, '{}'::text[])
+  into v_tech_name, v_tech_specialty, v_specialties
+  from public.profiles p
+  left join public.technician_profiles tp on tp.user_id = p.id
+  where p.id = p_tech_id;
+
+  select os_type into v_target_os
+  from public.tickets
+  where id = p_ticket_id;
+
+  if v_target_os = 'Mac' and coalesce(array_length(v_specialties, 1), 0) > 0 and not ('Soporte macOS' = any(v_specialties)) then
+    return jsonb_build_object(
+      'claimed', false,
+      'reason', 'Este ticket requiere un técnico con especialidad en Soporte macOS.'
+    );
+  end if;
+
+  if v_target_os = 'Linux' and coalesce(array_length(v_specialties, 1), 0) > 0 and not ('Soporte Linux & Servidores' = any(v_specialties)) then
+    return jsonb_build_object(
+      'claimed', false,
+      'reason', 'Este ticket requiere un técnico con especialidad en Soporte Linux & Servidores.'
+    );
+  end if;
+
+  update public.tickets
+  set
+    assigned_to = p_tech_id,
+    assigned_technician_id = p_tech_id,
+    assigned_technician_name = coalesce(v_tech_name, 'Técnico Asignado'),
+    assigned_technician_specialty = coalesce(v_tech_specialty, 'Especialista Verificado'),
+    status = 'in_progress',
+    claimed_at = now()
+  where id = p_ticket_id
+    and assigned_to is null
+    and assigned_technician_id is null
+    and anonymized_at is null
+    and payment_status = 'authorized'
+    and status = 'ready_to_connect'
+    and exists (
+      select 1
+      from public.organization_members om
+      where om.user_id = v_caller_id
+        and om.organization_id = tickets.organization_id
+        and om.status = 'active'
+        and om.role in ('owner', 'admin', 'supervisor', 'technician')
+    )
+  returning * into v_ticket;
+
+  if not found then
+    return jsonb_build_object(
+      'claimed', false,
+      'reason', 'El ticket ya fue asignado a otro técnico, no está preautorizado o no está disponible para despacho.'
+    );
+  end if;
+
+  return jsonb_build_object(
+    'claimed', true,
+    'ticket', to_jsonb(v_ticket) - 'client_session_token'
+  );
+end;
+$$;
+
+revoke all on function public.claim_ticket_atomically(uuid, uuid) from public, anon;
+grant execute on function public.claim_ticket_atomically(uuid, uuid) to authenticated;
+
+create index if not exists idx_tickets_unassigned_authorized_pool
+  on public.tickets (organization_id, created_at asc)
+  where assigned_to is null
+    and assigned_technician_id is null
+    and anonymized_at is null
+    and status = 'ready_to_connect'
+    and payment_status = 'authorized';
+
+-- ============================================================================
+-- Fase 2 Hardening: Contadores persistentes y atómicos de cuota IA (Cloud Run)
+-- Sincronizado con supabase/migrations/20261129010000_ai_assistant_quota_counters.sql
+-- ============================================================================
+create table if not exists public.ai_assistant_usage_counters (
+  bucket_type text not null check (bucket_type in ('session', 'ip_daily', 'global_daily')),
+  bucket_key text not null,
+  day_key date not null,
+  call_count integer not null default 0 check (call_count >= 0),
+  spend_usd numeric(10, 4) not null default 0 check (spend_usd >= 0),
+  updated_at timestamptz not null default now(),
+  primary key (bucket_type, bucket_key, day_key)
+);
+
+create index if not exists idx_ai_assistant_usage_counters_day
+  on public.ai_assistant_usage_counters (day_key desc, bucket_type);
+
+alter table public.ai_assistant_usage_counters enable row level security;
+
+revoke all on table public.ai_assistant_usage_counters from public, anon, authenticated;
+
+create or replace function public.consume_ai_assistant_quota(
+  p_session_id text,
+  p_ip_key text,
+  p_day_key date,
+  p_max_session integer,
+  p_max_ip_daily integer,
+  p_global_budget_usd numeric,
+  p_call_cost_usd numeric
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_clean_session text := left(coalesce(nullif(trim(p_session_id), ''), 'anon-session'), 120);
+  v_clean_ip text := left(coalesce(nullif(trim(p_ip_key), ''), 'unknown'), 128);
+  v_global_count integer := 0;
+  v_global_spend numeric(10, 4) := 0;
+  v_ip_count integer := 0;
+  v_session_count integer := 0;
+  v_next_global_spend numeric(10, 4) := 0;
+begin
+  if p_max_session is null or p_max_session <= 0
+     or p_max_ip_daily is null or p_max_ip_daily <= 0
+     or p_global_budget_usd is null or p_global_budget_usd <= 0
+     or p_call_cost_usd is null or p_call_cost_usd < 0 then
+    raise exception 'Invalid AI quota configuration parameters';
+  end if;
+
+  insert into public.ai_assistant_usage_counters (
+    bucket_type, bucket_key, day_key, call_count, spend_usd, updated_at
+  )
+  values ('global_daily', 'global', p_day_key, 0, 0, now())
+  on conflict (bucket_type, bucket_key, day_key)
+  do update set updated_at = now()
+  returning call_count, spend_usd
+  into v_global_count, v_global_spend;
+
+  insert into public.ai_assistant_usage_counters (
+    bucket_type, bucket_key, day_key, call_count, spend_usd, updated_at
+  )
+  values ('ip_daily', v_clean_ip, p_day_key, 0, 0, now())
+  on conflict (bucket_type, bucket_key, day_key)
+  do update set updated_at = now()
+  returning call_count
+  into v_ip_count;
+
+  insert into public.ai_assistant_usage_counters (
+    bucket_type, bucket_key, day_key, call_count, spend_usd, updated_at
+  )
+  values ('session', v_clean_session, p_day_key, 0, 0, now())
+  on conflict (bucket_type, bucket_key, day_key)
+  do update set updated_at = now()
+  returning call_count
+  into v_session_count;
+
+  if v_session_count >= p_max_session then
+    return jsonb_build_object(
+      'allowed', false,
+      'reason', 'session',
+      'remaining_session_messages', 0,
+      'remaining_ip_daily_messages', greatest(0, p_max_ip_daily - v_ip_count),
+      'estimated_global_spend_usd', round(v_global_spend, 4)
+    );
+  end if;
+
+  if v_ip_count >= p_max_ip_daily then
+    return jsonb_build_object(
+      'allowed', false,
+      'reason', 'ip_daily',
+      'remaining_session_messages', greatest(0, p_max_session - v_session_count),
+      'remaining_ip_daily_messages', 0,
+      'estimated_global_spend_usd', round(v_global_spend, 4)
+    );
+  end if;
+
+  v_next_global_spend := round(v_global_spend + p_call_cost_usd, 4);
+  if v_next_global_spend > round(p_global_budget_usd, 4) then
+    return jsonb_build_object(
+      'allowed', false,
+      'reason', 'global_budget',
+      'remaining_session_messages', greatest(0, p_max_session - v_session_count),
+      'remaining_ip_daily_messages', greatest(0, p_max_ip_daily - v_ip_count),
+      'estimated_global_spend_usd', round(v_global_spend, 4)
+    );
+  end if;
+
+  update public.ai_assistant_usage_counters
+     set call_count = call_count + 1,
+         spend_usd = v_next_global_spend,
+         updated_at = now()
+   where bucket_type = 'global_daily'
+     and bucket_key = 'global'
+     and day_key = p_day_key;
+
+  update public.ai_assistant_usage_counters
+     set call_count = call_count + 1,
+         updated_at = now()
+   where bucket_type = 'ip_daily'
+     and bucket_key = v_clean_ip
+     and day_key = p_day_key;
+
+  update public.ai_assistant_usage_counters
+     set call_count = call_count + 1,
+         updated_at = now()
+   where bucket_type = 'session'
+     and bucket_key = v_clean_session
+     and day_key = p_day_key;
+
+  return jsonb_build_object(
+    'allowed', true,
+    'remaining_session_messages', greatest(0, p_max_session - (v_session_count + 1)),
+    'remaining_ip_daily_messages', greatest(0, p_max_ip_daily - (v_ip_count + 1)),
+    'estimated_global_spend_usd', v_next_global_spend
+  );
+end;
+$$;
+
+revoke all on function public.consume_ai_assistant_quota(text, text, date, integer, integer, numeric, numeric)
+  from public, anon, authenticated;
+grant execute on function public.consume_ai_assistant_quota(text, text, date, integer, integer, numeric, numeric)
+  to service_role;
+
 -- Refresca automáticamente la caché de esquema de PostgREST tras ejecutar la migración
 notify pgrst, 'reload schema';
+
+
 
 
 

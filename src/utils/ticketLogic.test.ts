@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { FEATURE_FLAGS } from '../config/features';
+import { DEFAULT_SERVICE_PLANS } from './adminLogic';
 import {
   canAccessSection,
   canChangeTeamMemberRole,
@@ -16,12 +20,20 @@ import {
   getActiveBusinessConfig,
 } from '../config/businessConfig';
 import {
+  PRICING_CONFIG,
+  formatUsd,
+  getFromBasePriceCopy,
+  getSpecialistCommissionPercent,
+  getTimePlanPriceUsd,
+} from '../config/pricing';
+import {
   ADULT_RESTRICTION_ERROR,
   buildRustDeskDeepLink,
   buildTechnicalResolutionSummary,
   calculateAgeFromBirthDate,
   calculateNetTechnicianPayout,
   canClaimTicket,
+  canOperatorReadTicketPii,
   CATEGORY_OPTIONS,
   computeAverageResponseMinutes,
   computeDashboardMetrics,
@@ -42,6 +54,7 @@ import {
   getSuggestedTierForCategory,
   getTechnicianCommissionTier,
   getTicketStatusLabel,
+  hydrateRedactedPoolTicket,
   isAdultBirthDate,
   isValidUuid,
   LEGAL_TERMS_VERSION,
@@ -51,6 +64,7 @@ import {
   normalizeRustDeskId,
   OFFICIAL_RUSTDESK_RELEASES_URL,
   parseAppRoute,
+  projectUnassignedPoolTicket,
   shouldRedirectLegacySpecialistsPath,
   sortTicketsByUrgencyAndSla,
   TECHNICIAN_COMMISSION_TIERS,
@@ -318,8 +332,22 @@ test('getRustDeskInstallerUrl uses configured custom env URLs or /api/rustdesk/o
   );
 });
 
-test('Phase 2: service tier pricing exposes real prices without fictitious strikethrough regular prices', () => {
+test('Phase 2 + PRICING_CONFIG: service tier pricing exposes real prices ($25/$40/$50 + historical fallback) without strikethrough regular prices', () => {
   const config = buildServerBusinessConfig();
+  assert.equal(PRICING_CONFIG.baseTicketUsd, 25);
+  assert.equal(PRICING_CONFIG.hardwareDiagnosticFeeUsd, 10);
+  assert.equal(PRICING_CONFIG.hardwareDiagnosticFeeEnabled, false);
+  assert.equal(formatUsd(25), '$25 USD');
+  assert.equal(getFromBasePriceCopy('es'), 'Desde $25 USD');
+  assert.equal(getFromBasePriceCopy('en'), 'From $25 USD');
+  assert.equal(getTimePlanPriceUsd('session_30'), 25);
+  assert.equal(getTimePlanPriceUsd('session_50'), 40);
+  assert.equal(getTimePlanPriceUsd('session_60'), 50);
+
+  assert.equal(getServiceTierPriceUsd('session_30'), 25);
+  assert.equal(getServiceTierPriceUsd('session_50'), 40);
+  assert.equal(getServiceTierPriceUsd('session_60'), 50);
+  // Historical closed/existing tiers continue resolving deterministically
   assert.equal(getServiceTierPriceUsd('Express $15'), 15);
   assert.equal(getServiceTierPriceUsd('Optimización $29'), 29);
   assert.equal(getServiceTierPriceUsd('Avanzado $39'), 39);
@@ -360,31 +388,31 @@ test('createTicketFromDraft supports Pyme monthly plans with accurate $79/mes bi
   assert.equal(pymeTicket.priority, 'high');
 });
 
-test('10-service launch catalog maps suggested tiers accurately and preserves legacy categories', () => {
+test('10-service launch catalog maps suggested time-session tiers accurately and preserves legacy categories', () => {
   assert.equal(CATEGORY_OPTIONS.length, 10);
 
-  // Express $15
-  assert.equal(getSuggestedTierForCategory('Aplicaciones que no arrancan'), 'Express $15');
-  assert.equal(getSuggestedTierForCategory('Problemas de Wi-Fi o red'), 'Express $15');
-  assert.equal(getSuggestedTierForCategory('Errores de Microsoft 365 y Outlook'), 'Express $15');
-  assert.equal(getSuggestedTierForCategory('Configuración de impresoras'), 'Express $15');
+  // session_30 ($25)
+  assert.equal(getSuggestedTierForCategory('Aplicaciones que no arrancan'), 'session_30');
+  assert.equal(getSuggestedTierForCategory('Problemas de Wi-Fi o red'), 'session_30');
+  assert.equal(getSuggestedTierForCategory('Errores de Microsoft 365 y Outlook'), 'session_30');
+  assert.equal(getSuggestedTierForCategory('Configuración de impresoras'), 'session_30');
 
-  // Optimización $29
-  assert.equal(getSuggestedTierForCategory('Windows lento o bajo rendimiento'), 'Optimización $29');
-  assert.equal(getSuggestedTierForCategory('Eliminación de malware y virus'), 'Optimización $29');
-  assert.equal(getSuggestedTierForCategory('Actualizaciones de Windows'), 'Optimización $29');
+  // session_50 ($40)
+  assert.equal(getSuggestedTierForCategory('Windows lento o bajo rendimiento'), 'session_50');
+  assert.equal(getSuggestedTierForCategory('Eliminación de malware y virus'), 'session_50');
+  assert.equal(getSuggestedTierForCategory('Actualizaciones de Windows'), 'session_50');
 
-  // Avanzado $39
-  assert.equal(getSuggestedTierForCategory('Pantallazos azules (BSOD)'), 'Avanzado $39');
-  assert.equal(getSuggestedTierForCategory('Recuperación de archivos'), 'Avanzado $39');
-  assert.equal(getSuggestedTierForCategory('VPN y acceso remoto'), 'Avanzado $39');
+  // session_60 ($50)
+  assert.equal(getSuggestedTierForCategory('Pantallazos azules (BSOD)'), 'session_60');
+  assert.equal(getSuggestedTierForCategory('Recuperación de archivos'), 'session_60');
+  assert.equal(getSuggestedTierForCategory('VPN y acceso remoto'), 'session_60');
 
   // Retrocompatibilidad con categorías heredadas
-  assert.equal(getSuggestedTierForCategory('Impresoras'), 'Express $15');
-  assert.equal(getSuggestedTierForCategory('Correo/Office'), 'Express $15');
-  assert.equal(getSuggestedTierForCategory('Sistema Operativo/Lentitud'), 'Optimización $29');
-  assert.equal(getSuggestedTierForCategory('Redes/Wi-Fi'), 'Express $15');
-  assert.equal(getSuggestedTierForCategory('Otro'), 'Express $15');
+  assert.equal(getSuggestedTierForCategory('Impresoras'), 'session_30');
+  assert.equal(getSuggestedTierForCategory('Correo/Office'), 'session_30');
+  assert.equal(getSuggestedTierForCategory('Sistema Operativo/Lentitud'), 'session_50');
+  assert.equal(getSuggestedTierForCategory('Redes/Wi-Fi'), 'session_30');
+  assert.equal(getSuggestedTierForCategory('Otro'), 'session_30');
 });
 
 test('createTicketFromDraft generates cryptographic 64-char hex client_session_token when randomFn is omitted', () => {
@@ -470,35 +498,55 @@ test('NDA version constants expose official dual NDA identifiers', () => {
   assert.equal(NDA_TECH_VERSION, 'NDA-TECH-v1.0-2026');
 });
 
-test('getTechnicianCommissionTier enforces approved 65/75/80/85% thresholds and handles edge inputs', () => {
+test('getTechnicianCommissionTier & getSpecialistCommissionPercent enforce 55/58/60% rules and handle edge inputs', () => {
   assert.deepEqual(
     TECHNICIAN_COMMISSION_TIERS.map((tier) => tier.commissionPercent),
-    [65, 75, 80, 85]
+    [55, 58, 60]
   );
 
-  // Base: 0 - 25 -> 65% (including negative and NaN defensive clamping)
+  // Base fallback: 55% for numeric/default inputs (including negative and NaN defensive clamping)
   assert.equal(getTechnicianCommissionTier(-10).id, 'base');
-  assert.equal(getTechnicianCommissionTier(-10).commissionPercent, 65);
+  assert.equal(getTechnicianCommissionTier(-10).commissionPercent, 55);
   assert.equal(getTechnicianCommissionTier(Number.NaN).id, 'base');
-  assert.equal(getTechnicianCommissionTier(Number.NaN).commissionPercent, 65);
-  assert.equal(getTechnicianCommissionTier(0).commissionPercent, 65);
-  assert.equal(getTechnicianCommissionTier(25).commissionPercent, 65);
+  assert.equal(getTechnicianCommissionTier(Number.NaN).commissionPercent, 55);
+  assert.equal(getTechnicianCommissionTier(0).commissionPercent, 55);
+  assert.equal(getTechnicianCommissionTier(250).commissionPercent, 55);
 
-  // Pro: 26 - 100 -> 75%
-  assert.equal(getTechnicianCommissionTier(26).id, 'pro');
-  assert.equal(getTechnicianCommissionTier(26).commissionPercent, 75);
-  assert.equal(getTechnicianCommissionTier(100).commissionPercent, 75);
+  // Incentive 58%: 4.0–4.7★, <= 5 min response, highDemandEligible
+  assert.equal(
+    getTechnicianCommissionTier({ ratingStars: 4.0, avgResponseMinutes: 5, highDemandEligible: true }).id,
+    'incentive_fast'
+  );
+  assert.equal(
+    getTechnicianCommissionTier({ ratingStars: 4.7, avgResponseMinutes: 3, highDemandEligible: true })
+      .commissionPercent,
+    58
+  );
 
-  // Senior: 101 - 250 -> 80%
-  assert.equal(getTechnicianCommissionTier(101).id, 'senior');
-  assert.equal(getTechnicianCommissionTier(101).commissionPercent, 80);
-  assert.equal(getTechnicianCommissionTier(250).commissionPercent, 80);
+  // Incentive 60%: >= 4.8★, <= 5 min response, highDemandEligible
+  assert.equal(
+    getTechnicianCommissionTier({ ratingStars: 4.8, avgResponseMinutes: 5, highDemandEligible: true }).id,
+    'incentive_elite'
+  );
+  assert.equal(
+    getTechnicianCommissionTier({ ratingStars: 5.0, avgResponseMinutes: 2, highDemandEligible: true })
+      .commissionPercent,
+    60
+  );
 
-  // Elite: 251 - 500+ -> 85%
-  assert.equal(getTechnicianCommissionTier(251).id, 'elite');
-  assert.equal(getTechnicianCommissionTier(251).commissionPercent, 85);
-  assert.equal(getTechnicianCommissionTier(500).commissionPercent, 85);
-  assert.equal(getTechnicianCommissionTier(900).commissionPercent, 85);
+  // Missing any condition falls back to 55%
+  assert.equal(
+    getSpecialistCommissionPercent({ ratingStars: 5.0, avgResponseMinutes: 6, highDemandEligible: true }),
+    55
+  );
+  assert.equal(
+    getSpecialistCommissionPercent({ ratingStars: 3.9, avgResponseMinutes: 2, highDemandEligible: true }),
+    55
+  );
+  assert.equal(
+    getSpecialistCommissionPercent({ ratingStars: 5.0, avgResponseMinutes: 2, highDemandEligible: false }),
+    55
+  );
 });
 
 test('evaluateTechnicianAssessment scores technical/attitude dimensions and recommendation rules', () => {
@@ -798,81 +846,85 @@ test('Phase 1: matchTechnicianForTicket enforces OS specialty compatibility', ()
   assert.equal(winOnWinBsod.compatible, true);
 });
 
-test('Phase 1: service tier pricing has no hidden optimization addon uplift', () => {
+test('Phase 1: service tier pricing resolves session plans ($25/$40/$50) and historical tiers with zero addon uplift', () => {
+  assert.equal(getServiceTierPriceUsd('session_30'), 25);
+  assert.equal(getServiceTierPriceUsd('session_50'), 40);
+  assert.equal(getServiceTierPriceUsd('session_60'), 50);
   assert.equal(getServiceTierPriceUsd('Express $15'), 15);
   assert.equal(getServiceTierPriceUsd('Optimización $29'), 29);
   assert.equal(getServiceTierPriceUsd('Avanzado $39'), 39);
 });
 
 test('Phase 2: computeNetCommissionBreakdown deducts gateway fees and operational cost before applying commission %', () => {
-  const expressBase = computeNetCommissionBreakdown({
-    grossUsd: 15,
-    commissionPercent: 65,
+  const sessionBase = computeNetCommissionBreakdown({
+    grossUsd: 25,
+    commissionPercent: 55,
     feeConfig: {
       paymentFeePercent: 2.9,
       paymentFeeFixedUsd: 0.3,
       operationalCostUsd: 1.5,
     },
   });
-  // 15 * 0.029 + 0.30 = 0.735 -> 0.74
-  // 15 - 0.74 - 1.50 = 12.76 net distributable
-  // 12.76 * 0.65 = 8.294 -> 8.29 payout
-  assert.equal(expressBase.grossUsd, 15);
-  assert.equal(expressBase.paymentFeeUsd, 0.74);
-  assert.equal(expressBase.operationalCostUsd, 1.5);
-  assert.equal(expressBase.netDistributableUsd, 12.76);
-  assert.equal(expressBase.technicianPayoutUsd, 8.29);
-  assert.equal(expressBase.platformMarginUsd, 4.47);
+  // 25 * 0.029 + 0.30 = 1.025 -> 1.03
+  // 25 - 1.03 - 1.50 = 22.47 net distributable
+  // 22.47 * 0.55 = 12.3585 -> 12.36 payout
+  assert.equal(sessionBase.grossUsd, 25);
+  assert.equal(sessionBase.paymentFeeUsd, 1.03);
+  assert.equal(sessionBase.operationalCostUsd, 1.5);
+  assert.equal(sessionBase.netDistributableUsd, 22.47);
+  assert.equal(sessionBase.technicianPayoutUsd, 12.36);
+  assert.equal(sessionBase.platformMarginUsd, 10.11);
 
-  const advancedElite = computeNetCommissionBreakdown({
-    grossUsd: 39,
-    commissionPercent: 85,
+  const sessionElite = computeNetCommissionBreakdown({
+    grossUsd: 50,
+    commissionPercent: 60,
     feeConfig: {
       paymentFeePercent: 2.9,
       paymentFeeFixedUsd: 0.3,
       operationalCostUsd: 1.5,
     },
   });
-  // 39 * 0.029 + 0.30 = 1.431 -> 1.43
-  // 39 - 1.43 - 1.50 = 36.07 net
-  // 36.07 * 0.85 = 30.6595 -> 30.66
-  assert.equal(advancedElite.paymentFeeUsd, 1.43);
-  assert.equal(advancedElite.netDistributableUsd, 36.07);
-  assert.equal(advancedElite.technicianPayoutUsd, 30.66);
+  // 50 * 0.029 + 0.30 = 1.75
+  // 50 - 1.75 - 1.50 = 46.75 net
+  // 46.75 * 0.60 = 28.05 payout
+  assert.equal(sessionElite.paymentFeeUsd, 1.75);
+  assert.equal(sessionElite.netDistributableUsd, 46.75);
+  assert.equal(sessionElite.technicianPayoutUsd, 28.05);
+  assert.equal(sessionElite.platformMarginUsd, 18.7);
 
   const zeroGross = computeNetCommissionBreakdown({
     grossUsd: 0,
-    commissionPercent: 80,
+    commissionPercent: 60,
   });
   assert.equal(zeroGross.technicianPayoutUsd, 0);
   assert.equal(zeroGross.netDistributableUsd, 0);
 });
 
 test('Phase 2: buildServerBusinessConfig reads env overrides and applyBusinessConfigFromServer syncs UI helpers', () => {
-  const prevExpress = process.env.BUSINESS_TIER_EXPRESS_USD;
+  const prevSession30 = process.env.BUSINESS_TIER_SESSION_30_USD;
   const prevOpCost = process.env.BUSINESS_OPERATIONAL_COST_USD;
   const prevBasePct = process.env.BUSINESS_COMMISSION_BASE_PCT;
 
   try {
-    process.env.BUSINESS_TIER_EXPRESS_USD = '19';
+    process.env.BUSINESS_TIER_SESSION_30_USD = '27';
     process.env.BUSINESS_OPERATIONAL_COST_USD = '2.25';
-    process.env.BUSINESS_COMMISSION_BASE_PCT = '68';
+    process.env.BUSINESS_COMMISSION_BASE_PCT = '57';
 
     const overridden = buildServerBusinessConfig();
     assert.equal(
-      overridden.serviceTiers.find((t) => t.id === 'Express $15')?.priceUsd,
-      19
+      overridden.serviceTiers.find((t) => t.id === 'session_30')?.priceUsd,
+      27
     );
     assert.equal(overridden.feeConfig.operationalCostUsd, 2.25);
-    assert.equal(overridden.commissionTiers[0]?.commissionPercent, 68);
+    assert.equal(overridden.commissionTiers[0]?.commissionPercent, 57);
 
     applyBusinessConfigFromServer(overridden);
     assert.equal(getActiveBusinessConfig().feeConfig.operationalCostUsd, 2.25);
-    assert.equal(getServiceTierPriceUsd('Express $15'), 19);
-    assert.equal(getTechnicianCommissionTier(0).commissionPercent, 68);
+    assert.equal(getServiceTierPriceUsd('session_30'), 27);
+    assert.equal(getTechnicianCommissionTier(0).commissionPercent, 57);
   } finally {
-    if (prevExpress === undefined) delete process.env.BUSINESS_TIER_EXPRESS_USD;
-    else process.env.BUSINESS_TIER_EXPRESS_USD = prevExpress;
+    if (prevSession30 === undefined) delete process.env.BUSINESS_TIER_SESSION_30_USD;
+    else process.env.BUSINESS_TIER_SESSION_30_USD = prevSession30;
     if (prevOpCost === undefined) delete process.env.BUSINESS_OPERATIONAL_COST_USD;
     else process.env.BUSINESS_OPERATIONAL_COST_USD = prevOpCost;
     if (prevBasePct === undefined) delete process.env.BUSINESS_COMMISSION_BASE_PCT;
@@ -976,28 +1028,32 @@ test('Phase 3: formatElapsedSessionDuration formats mm:ss and hh:mm:ss determini
 });
 
 test('ADR-06: estimateGatewayFeeUsd applies Stripe/Google Pay 2.9%+$0.30, PayPal 5.4%+$0.30 and 4.5%+$0.30 fallback', () => {
-  assert.equal(estimateGatewayFeeUsd(15, 'stripe'), 0.74);
-  assert.equal(estimateGatewayFeeUsd(15, 'google_pay'), 0.74);
-  assert.equal(estimateGatewayFeeUsd(29, 'stripe'), 1.14);
-  assert.equal(estimateGatewayFeeUsd(39, 'stripe'), 1.43);
+  assert.equal(estimateGatewayFeeUsd(25, 'stripe'), 1.03);
+  assert.equal(estimateGatewayFeeUsd(25, 'google_pay'), 1.03);
+  assert.equal(estimateGatewayFeeUsd(40, 'stripe'), 1.46);
+  assert.equal(estimateGatewayFeeUsd(50, 'stripe'), 1.75);
 
-  assert.equal(estimateGatewayFeeUsd(15, 'paypal'), 1.11);
-  assert.equal(estimateGatewayFeeUsd(29, 'paypal'), 1.87);
-  assert.equal(estimateGatewayFeeUsd(39, 'paypal'), 2.41);
+  assert.equal(estimateGatewayFeeUsd(25, 'paypal'), 1.65);
+  assert.equal(estimateGatewayFeeUsd(40, 'paypal'), 2.46);
+  assert.equal(estimateGatewayFeeUsd(50, 'paypal'), 3.0);
 
-  assert.equal(estimateGatewayFeeUsd(29, 'sandbox'), 1.61);
+  assert.equal(estimateGatewayFeeUsd(40, 'sandbox'), 2.1);
   assert.equal(estimateGatewayFeeUsd(0, 'stripe'), 0);
 });
 
-test('ADR-06: calculateNetTechnicianPayout calculates exact net splits for $15, $29, $39 in Stripe and PayPal with zero cent drift', () => {
-  const prices = [15, 29, 39];
+test('ADR-06: calculateNetTechnicianPayout calculates exact net splits for $25, $40, $50 across 55/58/60% with zero cent drift', () => {
+  const prices = [25, 40, 50];
   const gateways = ['stripe', 'paypal'] as const;
-  const counts = [0, 30, 120, 260]; // 65%, 75%, 80%, 85%
+  const profiles = [
+    undefined, // 55% base
+    { ratingStars: 4.5, avgResponseMinutes: 4, highDemandEligible: true }, // 58% incentive
+    { ratingStars: 4.9, avgResponseMinutes: 3, highDemandEligible: true }, // 60% incentive
+  ];
 
   for (const gross of prices) {
     for (const gateway of gateways) {
-      for (const count of counts) {
-        const res = calculateNetTechnicianPayout(gross, count, gateway);
+      for (const profile of profiles) {
+        const res = calculateNetTechnicianPayout(gross, profile, gateway);
         const expectedFee = estimateGatewayFeeUsd(gross, gateway);
         const expectedNet = Math.round((gross - expectedFee) * 100) / 100;
         assert.equal(res.grossUsd, gross);
@@ -1006,28 +1062,35 @@ test('ADR-06: calculateNetTechnicianPayout calculates exact net splits for $15, 
         assert.equal(
           Math.round((res.technicianNetUsd + res.platformNetUsd) * 100) / 100,
           res.netAmountUsd,
-          `Exact cent sum failed for $${gross} (${gateway}, count=${count})`
+          `Exact cent sum failed for $${gross} (${gateway})`
         );
       }
     }
   }
 
-  // Spot check concrete values across all 4 tiers (65 / 75 / 80 / 85%)
-  const stripe15 = calculateNetTechnicianPayout(15, 0, 'stripe');
-  assert.equal(stripe15.commissionPercent, 65);
-  assert.equal(stripe15.netAmountUsd, 14.26);
-  assert.equal(stripe15.technicianNetUsd, 9.27);
-  assert.equal(stripe15.platformNetUsd, 4.99);
+  // Spot check concrete values across all 3 tiers (55 / 58 / 60%)
+  const stripe25Base = calculateNetTechnicianPayout(25, 0, 'stripe');
+  assert.equal(stripe25Base.commissionPercent, 55);
+  assert.equal(stripe25Base.netAmountUsd, 23.97);
+  assert.equal(stripe25Base.technicianNetUsd, 13.18);
+  assert.equal(stripe25Base.platformNetUsd, 10.79);
 
-  assert.equal(calculateNetTechnicianPayout(29, 30, 'stripe').commissionPercent, 75);
-  assert.equal(calculateNetTechnicianPayout(29, 120, 'stripe').commissionPercent, 80);
+  assert.equal(
+    calculateNetTechnicianPayout(40, { ratingStars: 4.5, avgResponseMinutes: 4, highDemandEligible: true }, 'stripe')
+      .commissionPercent,
+    58
+  );
 
-  const paypal39 = calculateNetTechnicianPayout(39, 260, 'paypal');
-  assert.equal(paypal39.commissionPercent, 85);
-  assert.equal(paypal39.gatewayFeeUsd, 2.41);
-  assert.equal(paypal39.netAmountUsd, 36.59);
-  assert.equal(paypal39.technicianNetUsd, 31.1);
-  assert.equal(paypal39.platformNetUsd, 5.49);
+  const paypal50Elite = calculateNetTechnicianPayout(
+    50,
+    { ratingStars: 4.9, avgResponseMinutes: 3, highDemandEligible: true },
+    'paypal'
+  );
+  assert.equal(paypal50Elite.commissionPercent, 60);
+  assert.equal(paypal50Elite.gatewayFeeUsd, 3.0);
+  assert.equal(paypal50Elite.netAmountUsd, 47.0);
+  assert.equal(paypal50Elite.technicianNetUsd, 28.2);
+  assert.equal(paypal50Elite.platformNetUsd, 18.8);
 });
 
 test('ADR-06: 1-5 star rating recalculation, short name formatting, and extended status labels', () => {
@@ -1242,16 +1305,16 @@ test('Scenario 1: Price adjustment blocks unilateral technician changes and appl
 
   // Rejects short justification or non-upgrade tier
   const shortJust = createPriceAdjustmentProposal({
-    currentTier: 'Express $15',
-    proposedTier: 'Optimización $29',
+    currentTier: 'session_30',
+    proposedTier: 'session_50',
     justification: 'Muy corto',
     proposedBy: 'Ing. Carlos Ruiz',
   });
   assert.equal(shortJust.ok, false);
 
   const sameTier = createPriceAdjustmentProposal({
-    currentTier: 'Avanzado $39',
-    proposedTier: 'Optimización $29',
+    currentTier: 'session_60',
+    proposedTier: 'session_50',
     justification: 'Diagnóstico completo detectó corrupción de sectores de arranque.',
     proposedBy: 'Ing. Carlos Ruiz',
   });
@@ -1259,8 +1322,8 @@ test('Scenario 1: Price adjustment blocks unilateral technician changes and appl
 
   // Valid proposal keeps original tier untouched (status = pending)
   const proposed = createPriceAdjustmentProposal({
-    currentTier: 'Express $15',
-    proposedTier: 'Avanzado $39',
+    currentTier: 'session_30',
+    proposedTier: 'session_60',
     justification: 'Se detectó pantallazo azul BSOD recurrente por corrupción de kernel y requiere reparación avanzada.',
     proposedBy: 'Ing. Carlos Ruiz',
     nowIso: '2026-11-28T10:00:00.000Z',
@@ -1268,11 +1331,11 @@ test('Scenario 1: Price adjustment blocks unilateral technician changes and appl
   assert.equal(proposed.ok, true);
   if (!proposed.ok) return;
   assert.equal(proposed.proposal.status, 'pending');
-  assert.equal(proposed.proposal.current_price_usd, 15);
-  assert.equal(proposed.proposal.proposed_price_usd, 39);
+  assert.equal(proposed.proposal.current_price_usd, 25);
+  assert.equal(proposed.proposal.proposed_price_usd, 50);
 
   const baseTicket = {
-    service_tier: 'Express $15' as const,
+    service_tier: 'session_30' as const,
     price_adjustment_proposal: proposed.proposal,
   };
 
@@ -1284,15 +1347,15 @@ test('Scenario 1: Price adjustment blocks unilateral technician changes and appl
   const rejected = applyClientPriceAdjustmentDecision(baseTicket, 'reject', true);
   assert.equal(rejected.ok, true);
   if (rejected.ok) {
-    assert.equal(rejected.service_tier, 'Express $15');
+    assert.equal(rejected.service_tier, 'session_30');
     assert.equal(rejected.price_adjustment_proposal.status, 'rejected');
   }
 
-  // Explicit client approval updates tier to Avanzado $39
+  // Explicit client approval updates tier to session_60
   const approved = applyClientPriceAdjustmentDecision(baseTicket, 'approve', true);
   assert.equal(approved.ok, true);
   if (approved.ok) {
-    assert.equal(approved.service_tier, 'Avanzado $39');
+    assert.equal(approved.service_tier, 'session_60');
     assert.equal(approved.price_adjustment_proposal.status, 'approved');
   }
 });
@@ -1665,3 +1728,125 @@ test('Fase 0: evaluateCaptureEligibility, resolveExplicitTicketSelection, and cl
     assert.ok(persistCls.includes(structuralClass), `persist missing ${structuralClass}`);
   }
 });
+
+test('Fase 1 RLS Isolation: technician PII guard, authorized-only non-PII pool projection, SQL migration parity, and Pyme/add-on cleanup', () => {
+  const techA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+  const techB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2';
+
+  const unassignedAuthorized = createTicketFromDraft(
+    {
+      step: 3,
+      category: 'Problemas de Wi-Fi o red',
+      operatingSystem: 'Windows',
+      serviceTier: 'session_30',
+      description: 'Wi-Fi se desconecta cada pocos minutos en Windows 11',
+      clientName: 'Cliente Privado Pool',
+      clientEmail: 'privado.pool@example.com',
+      birthDate: '1990-01-15',
+      termsAccepted: true,
+    },
+    { nowIso: '2026-11-29T10:00:00.000Z' }
+  );
+  unassignedAuthorized.payment_status = 'authorized';
+  unassignedAuthorized.status = 'ready_to_connect';
+  unassignedAuthorized.rustdesk_id = '987654321';
+
+  const unassignedPending: SupportTicket = {
+    ...unassignedAuthorized,
+    id: '11111111-1111-4111-8111-111111111202',
+    ticket_code: 'RS-7702',
+    payment_status: 'pending',
+    status: 'waiting_payment',
+  };
+
+  const assignedToTechB: SupportTicket = {
+    ...unassignedAuthorized,
+    id: '11111111-1111-4111-8111-111111111203',
+    ticket_code: 'RS-7703',
+    status: 'in_progress',
+    assigned_to: techB,
+    assigned_technician_id: techB,
+  };
+
+  // 1. RBAC PII guard: technician blocked on unassigned & other-tech tickets; allowed only on own
+  assert.equal(canOperatorReadTicketPii({ userId: techA, role: 'technician' }, unassignedAuthorized), false);
+  assert.equal(canOperatorReadTicketPii({ userId: techA, role: 'technician' }, assignedToTechB), false);
+  assert.equal(canOperatorReadTicketPii({ userId: techB, role: 'technician' }, assignedToTechB), true);
+  assert.equal(canOperatorReadTicketPii({ userId: 'owner-1', role: 'owner' }, unassignedAuthorized), true);
+  assert.equal(canOperatorReadTicketPii({ userId: 'sup-1', role: 'supervisor' }, assignedToTechB), true);
+
+  // 2. Unassigned pool requires payment_status = 'authorized' and strips ALL PII fields
+  assert.equal(projectUnassignedPoolTicket(unassignedPending), null);
+  assert.equal(projectUnassignedPoolTicket(assignedToTechB), null);
+
+  const poolItem = projectUnassignedPoolTicket(unassignedAuthorized);
+  assert.ok(poolItem);
+  assert.equal(poolItem.category, 'Problemas de Wi-Fi o red');
+  assert.equal(poolItem.os_type, 'Windows');
+  assert.equal(poolItem.price_usd, 25);
+  assert.equal(poolItem.payment_status, 'authorized');
+  for (const forbiddenPiiKey of [
+    'client_name',
+    'client_email',
+    'client_birth_date',
+    'rustdesk_id',
+    'problem_description',
+    'client_session_token',
+  ]) {
+    assert.equal(forbiddenPiiKey in (poolItem as unknown as Record<string, unknown>), false);
+  }
+
+  // Redacted UI hydration keeps PII masked until claimed
+  const redactedTicket = hydrateRedactedPoolTicket(poolItem);
+  assert.equal(redactedTicket.is_pool_redacted, true);
+  assert.equal(redactedTicket.client_email, '');
+  assert.equal(redactedTicket.rustdesk_id, null);
+
+  // 3. SQL migration + schema.sql SI-04 parity check
+  const migrationSql = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/migrations/20261129000000_rls_marketplace_isolation.sql'),
+    'utf8'
+  );
+  const pricingMigrationSql = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/migrations/20261129020000_pricing_session_tiers.sql'),
+    'utf8'
+  );
+  const schemaSql = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/schema.sql'),
+    'utf8'
+  );
+  for (const [label, sql] of [
+    ['migration', migrationSql],
+    ['schema.sql', schemaSql],
+  ] as const) {
+    assert.ok(sql.includes('function public.is_org_staff_manager'), `${label} missing is_org_staff_manager`);
+    assert.ok(sql.includes('assigned_to = (select auth.uid())'), `${label} missing technician assigned_to isolation`);
+    assert.ok(sql.includes('function public.get_unassigned_ticket_pool()'), `${label} missing get_unassigned_ticket_pool`);
+    assert.ok(sql.includes("t.payment_status = 'authorized'"), `${label} pool missing payment_status='authorized' filter`);
+    assert.ok(sql.includes("and payment_status = 'authorized'"), `${label} claim_ticket_atomically missing authorized guard`);
+  }
+  for (const [label, sql] of [
+    ['pricing migration', pricingMigrationSql],
+    ['schema.sql', schemaSql],
+  ] as const) {
+    assert.ok(sql.includes("'session_30'"), `${label} missing session_30 tier`);
+    assert.ok(sql.includes("'session_50'"), `${label} missing session_50 tier`);
+    assert.ok(sql.includes("'session_60'"), `${label} missing session_60 tier`);
+    assert.ok(sql.includes("'Express $15'"), `${label} missing historical Express $15 tier compatibility`);
+    assert.ok(sql.includes('default 55'), `${label} missing default 55% commission`);
+  }
+
+  // Ensure get_unassigned_ticket_pool return signature has zero PII columns
+  const poolFnBlock = pricingMigrationSql.slice(
+    pricingMigrationSql.indexOf('function public.get_unassigned_ticket_pool()'),
+    pricingMigrationSql.indexOf('revoke all on function public.get_unassigned_ticket_pool()')
+  );
+  for (const piiCol of ['client_name', 'client_email', 'rustdesk_id', 'problem_description', 'client_session_token']) {
+    assert.equal(poolFnBlock.includes(piiCol), false, `pool RPC must not expose ${piiCol}`);
+  }
+
+  // 4. Fase 1 catalog & feature flag checks
+  assert.equal(FEATURE_FLAGS.ENABLE_PYME_PLANS, false);
+  assert.equal(DEFAULT_SERVICE_PLANS.some((p) => p.slug === 'addon-priority-12'), false);
+});
+

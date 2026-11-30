@@ -39,30 +39,46 @@ import type {
   UserAccountProfile,
 } from '../types/support.ts';
 
-test('Admin TDD 1: differentiated commission by member_type + monthly volume computes exact net split with zero cent drift', () => {
-  // Freelancer 0..25 -> 65% on net after Stripe fee (2.9% + $0.30)
+test('Admin TDD 1: differentiated commission by member_type + performance incentive computes exact net split with zero cent drift', () => {
+  // Freelancer base -> 55% on net after Stripe fee (2.9% + $0.30)
   const freeBase = resolveRoleCommissionOnNet({
-    grossUsd: 29,
+    grossUsd: 25,
     memberType: 'freelancer',
     monthlyResolvedCount: 10,
     gateway: 'stripe',
     rules: DEFAULT_COMMISSION_RULES,
   });
-  assert.equal(freeBase.commissionPercent, 65);
+  assert.equal(freeBase.commissionPercent, 55);
   assert.equal(
     Number((freeBase.technicianNetUsd + freeBase.platformNetUsd).toFixed(2)),
     freeBase.netAmountUsd
   );
 
-  // Freelancer 260 -> 85% on net after PayPal fee (5.4% + $0.30)
+  // Freelancer fast incentive (4.5★, <= 5 min, highDemandEligible) -> 58%
+  const freeFast = resolveRoleCommissionOnNet({
+    grossUsd: 40,
+    memberType: 'freelancer',
+    monthlyResolvedCount: 25,
+    gateway: 'stripe',
+    rules: DEFAULT_COMMISSION_RULES,
+    ratingStars: 4.5,
+    avgResponseMinutes: 4,
+    highDemandEligible: true,
+  });
+  assert.equal(freeFast.commissionPercent, 58);
+
+  // Freelancer elite incentive (4.9★ >= 4.8, <= 5 min, highDemandEligible) -> 60% on net after PayPal fee
   const freeElite = resolveRoleCommissionOnNet({
-    grossUsd: 39,
+    grossUsd: 50,
     memberType: 'freelancer',
     monthlyResolvedCount: 260,
     gateway: 'paypal',
     rules: DEFAULT_COMMISSION_RULES,
+    ratingStars: 4.9,
+    avgResponseMinutes: 3,
+    highDemandEligible: true,
   });
-  assert.equal(freeElite.commissionPercent, 85);
+  assert.equal(freeElite.commissionPercent, 60);
   assert.equal(
     Number((freeElite.technicianNetUsd + freeElite.platformNetUsd).toFixed(2)),
     freeElite.netAmountUsd
@@ -70,7 +86,7 @@ test('Admin TDD 1: differentiated commission by member_type + monthly volume com
 
   // Internal staff uses differentiated lower variable bonus rate on net
   const internalSplit = resolveRoleCommissionOnNet({
-    grossUsd: 39,
+    grossUsd: 50,
     memberType: 'internal',
     monthlyResolvedCount: 40,
     gateway: 'stripe',
@@ -84,7 +100,7 @@ test('Admin TDD 1: differentiated commission by member_type + monthly volume com
 
   // Network overflow specialist uses network tier rule
   const networkSplit = resolveRoleCommissionOnNet({
-    grossUsd: 15,
+    grossUsd: 25,
     memberType: 'network',
     monthlyResolvedCount: 120,
     gateway: 'google_pay',
@@ -371,9 +387,11 @@ test('Admin TDD 4: RBAC guard strictly allows only active owner/admin and blocks
   assert.equal(util.available, 1);
   assert.equal(util.offline, 1);
 
-  assert.ok(DEFAULT_SERVICE_PLANS.some((p) => p.promo_price_usd === 15));
-  const sim = simulatePlanTierEconomics(29, 'stripe', 10);
-  assert.equal(sim.totalGrossUsd, 290);
+  assert.ok(DEFAULT_SERVICE_PLANS.some((p) => p.slug === 'session-30' && p.promo_price_usd === 25));
+  assert.ok(DEFAULT_SERVICE_PLANS.some((p) => p.slug === 'session-50' && p.promo_price_usd === 40));
+  assert.ok(DEFAULT_SERVICE_PLANS.some((p) => p.slug === 'session-60' && p.promo_price_usd === 50));
+  const sim = simulatePlanTierEconomics(40, 'stripe', 10);
+  assert.equal(sim.totalGrossUsd, 400);
   assert.ok(sim.estimatedNetUsd > 0 && sim.estimatedNetUsd < sim.totalGrossUsd);
 });
 

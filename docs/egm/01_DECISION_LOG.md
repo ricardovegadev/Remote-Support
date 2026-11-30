@@ -68,4 +68,78 @@
 - **Prohibido:** Renderizar datos financieros o telemetría a usuarios no autenticados o sin rol `owner`/`admin`, registrar eventos de interacción sin consentimiento GDPR o importar el módulo `/admin` de forma síncrona en el chunk principal.
 - **Justificación:** Aísla la gobernanza ejecutiva y financiera del flujo operativo diario (`/dashboard`), mantiene el rendimiento del portal público y garantiza cumplimiento legal, contable y de seguridad en producción.
 
+---
+
+## ADR-08 (ADR-A) · Despacho Atómico Multicanal y Anulación `$0` por Falta de Aceptación
+- **Estado:** Aceptado e Inmutable (Planificado para Fase 4; base RLS y bolsa `payment_status = 'authorized'` en Fase 1)
+- **Decisión:**
+  1. Al confirmarse la preautorización de un ticket (`payment_status = 'authorized'`), la plataforma notifica simultáneamente por correo transaccional (servicio existente / Resend) y alerta en panel **únicamente a técnicos compatibles** (especialidad + sistema operativo) que estén en estado **`Disponible`**.
+  2. El primer especialista que acepta toma el ticket de forma exclusiva mediante `public.claim_ticket_atomically`, desbloqueando recién en ese instante los datos de contacto y el ID de RustDesk del cliente.
+  3. Si ningún especialista acepta en `X` minutos, un job programado (ver ADR-12 / ADR-E) reenvía el aviso a técnicos `Disponible` compatibles y muestra al cliente una espera estimada honesta; **si no existe historial real, debe mostrar `"Sin datos aún"`** (nunca tiempos inventados).
+  4. Superado el tiempo máximo de espera sin asignación, el sistema anula automáticamente la preautorización a **`$0` (`void`)**, avisa al cliente por correo y en su sala, y le ofrece un **botón explícito para reintentar** la solicitud.
+- **Prohibido:** Mostrar tickets no preautorizados (`pending`) en la bolsa pública de técnicos, notificar a técnicos fuera de estado `Disponible`, inventar tiempos de espera sin histórico real, exponer PII antes de la aceptación atómica o retener indefinidamente una preautorización sin técnico asignado.
+- **Justificación:** Garantiza liquidez justa en el marketplace, protege los datos personales del cliente hasta que existe un responsable real y cumple la garantía de costo `$0` si no hay cobertura disponible.
+
+---
+
+## ADR-09 (ADR-B) · Invitaciones a Especialistas Externos con Código Opaco y Trazabilidad de Origen
+- **Estado:** Aceptado e Inmutable (Planificado para Fase 4)
+- **Decisión:** El reclutamiento de contratistas independientes externos (Discord y otras plataformas) se realiza mediante **códigos de invitación opacos** (no enumerables, un solo uso o cuota controlada) que registran el canal/origen de captación (`source` / `campaign`) e integran su redención dentro del flujo existente `/red-especialistas` sin rediseñarlo ni duplicar rutas. **Invitar con código opaco NO omite en ningún caso la verificación KYC ni la evaluación técnica obligatoria.**
+- **Prohibido:** Usar enlaces secuenciales/predecibles, rediseñar el portal `/red-especialistas` fuera de alcance, o permitir que un código de invitación omita KYC, evaluación técnica o NDA.
+- **Justificación:** Permite escalar la red de especialistas independientes midiendo qué comunidades (Discord u otras) convierten mejor, manteniendo intactos los controles de confianza y calidad.
+
+---
+
+## ADR-10 (ADR-C) · Panel del Dueño con Métricas Operativas Reales
+- **Estado:** Aceptado e Inmutable (Planificado para Fase 6 — último paso del orden `4 → 5 → 7 → 6`)
+- **Decisión:** El panel ejecutivo `/admin` del dueño debe calcular y presentar métricas reales derivadas de eventos y tickets persistidos:
+  - Solicitudes por hora y por día (mapa de demanda).
+  - Conteo de solicitudes no atendidas / expiradas (`void` por sin cobertura).
+  - Tiempo real hasta aceptación (`claimed_at - authorized_at` / `created_at`).
+  - Horas de baja cobertura (brecha entre demanda y técnicos en estado `Disponible`).
+  - Tasa de conversión del embudo (diagnóstico → preautorización → captura).
+  - Tasa de autoresolución por IA (`"resuelto por IA"` vía `ai_interactions.resolved_without_ticket`).
+  - Reembolsos, anulaciones (`void`) y disputas desglosadas por técnico.
+- **Prohibido:** Mostrar métricas ficticias, promedios inventados o semillas de demostración cuando Supabase está configurado.
+- **Justificación:** Da al dueño visibilidad accionable para reclutar técnicos en franjas horarias críticas, auditar calidad por contratista y medir el ahorro real del asistente de autoayuda.
+
+---
+
+## ADR-11 (ADR-D) · Liquidación Semanal Manual Auditada, `audit_logs` Append-Only y Cero Datos Bancarios Sensibles
+- **Estado:** Aceptado e Inmutable (Planificado para Fase 6 — último paso del orden `4 → 5 → 7 → 6`)
+- **Decisión:**
+  1. La liquidación semanal a técnicos independientes se ejecuta de forma **manual controlada** desde el panel del dueño y **solo libera pagos tras cumplirse la ventana de garantía** del ticket.
+  2. Al marcar un lote como pagado (`paid_out`), es obligatorio registrar una **referencia externa** (comprobante de transferencia o correo de PayPal/Wise) y emitir automáticamente un registro en `public.audit_logs`.
+  3. **`public.audit_logs` debe ser estrictamente append-only (solo inserción):** prohibidos `UPDATE` y `DELETE` sobre registros de auditoría mediante políticas RLS / triggers dedicados.
+  4. **Cero almacenamiento de cuentas bancarias:** Nunca guardar números de cuenta bancaria, IBAN, CLABE ni routing numbers en la base de datos; almacenar únicamente referencia externa de comprobante o correo de PayPal/Wise.
+- **Prohibido:** Marcar liquidaciones como `paid_out` sin referencia externa verificable, liberar comisiones antes de vencer la ventana de garantía, modificar/borrar asientos de `audit_logs` o almacenar números de cuenta bancaria.
+- **Justificación:** Minimiza riesgo de cumplimiento PCI/financiero, garantiza integridad forense de auditoría y protege la caja ante disputas en ventana de garantía.
+
+---
+
+## ADR-12 (ADR-E) · Jobs Periódicos Exclusivamente vía Google Cloud Scheduler con OIDC e Idempotencia
+- **Estado:** Aceptado e Inmutable (Aplicable a Fases 4 y 7)
+- **Decisión:** Todos los procesos periódicos del sistema (barrido de despacho sin aceptar y anulación `$0`, barrido de reconexión/correos de recuperación y barrido de autocaptura/recordatorios) deben ejecutarse mediante **Google Cloud Scheduler** invocando endpoints HTTP internos en `server.ts` que validen obligatoriamente **token OIDC** emitido por Google Cloud (audience/issuer/service account verificados) y apliquen **idempotencia** estricta (clave de ejecución / transición condicional atómica en base de datos).
+- **Prohibido:** Implementar trabajos periódicos críticos con `setInterval` o `setTimeout` en memoria dentro del proceso Express o aceptar invocaciones de jobs sin verificación OIDC e idempotencia.
+- **Justificación:** Garantiza confiabilidad en producción, protección contra invocaciones no autorizadas y tolerancia a reintentos duplicados en Cloud Run.
+
+---
+
+## ADR-13 · Evidencia Doble de Sesión al Cierre y Registro de No-Show Repetido (Fase 5)
+- **Estado:** Aceptado e Inmutable (Planificado para Fase 5)
+- **Decisión:**
+  1. Para cerrar un ticket como resuelto se exige **evidencia doble verificada**: (a) autorización explícita del cliente en su sala, (b) inicio de sesión remota registrado por el técnico y (c) presencia activa simultánea de ambos (*heartbeat* del cliente y del técnico) durante un mínimo de minutos configurado.
+  2. La salida explícita `"Cliente no se presentó"` (No-Show) anula la preautorización a `$0 USD` (`void`) y **registra el historial de No-Show repetido por cliente** (correo/cuenta) para prevenir abuso reiterado sin cobrar sesiones no prestadas.
+- **Prohibido:** Permitir que un técnico cierre unilateralmente un ticket como resuelto sin evidencia de sesión activa de ambas partes, o cobrar por un caso de No-Show.
+- **Justificación:** Protege al cliente frente a cierres indebidos y aporta evidencia auditable en caso de contracargo, al tiempo que protege la disponibilidad de los técnicos frente a clientes que agendan y no se presentan reiteradamente.
+
+---
+
+## Orden Oficial de Ejecución y Notas de Gobernanza del Roadmap Aprobado
+- **Orden oficial de ejecución posterior a Fase 3:** **`Fase 4 → Fase 5 → Fase 7 → Fase 6`** (despacho/invitaciones → OTP/evidencia doble/No-Show → autocaptura con Cloud Scheduler OIDC → panel de métricas reales y liquidación semanal manual append-only).
+- **Ajuste Fase 2 (Asistente IA acotado con guías revisadas):** Las guías de autoayuda seguras deben vivir pre-escritas en el repositorio con `reviewed: false` por defecto; el asistente solo sirve guías con `reviewed === true` (un paso a la vez) y nunca inventa pasos ni causas. Incluye pre-clasificador determinista de alto riesgo, filtro post-modelo anti-destructivo/anti-contraseñas, advertencia explícita antes de cortes de red (IP/DNS), límites gratuitos por sesión y por IP/día, tope diario global de gasto IA, fallback honesto *"Pre-diagnóstico básico"*, sin OTP, y registro de métrica `"resuelto por IA"` en `public.ai_interactions`.
+- **Ajuste Fase 3 (i18n estrictamente ES/EN en 2 partes):** Solo **Español (`es`) e Inglés (`en`)** — prohibido incluir Alemán (`de`) o Francés (`fr`). Entrega dividida en **Parte 1** (portal público + asistente) y **Parte 2** (panel operativo, correos y textos legales), con verificación visual obligatoria a `1440px` y `390px` en cada parte.
+
+
+
 

@@ -19,7 +19,7 @@ export function CountryFlag({
   return (
     <span
       aria-hidden="true"
-      className={`inline-flex items-center justify-center rounded-[3px] overflow-hidden ring-1 ring-slate-900/15 shadow-[0_1px_2px_rgba(11,21,40,0.08)] shrink-0 ${className}`}
+      className={`inline-flex items-center justify-center rounded-md overflow-hidden ring-1 ring-slate-900/15 shadow-[0_1px_2px_rgba(11,21,40,0.08)] shrink-0 ${className}`}
     >
       <svg viewBox="0 0 20 14" className="w-full h-full block" fill="none">
         {code === 'EC' && (

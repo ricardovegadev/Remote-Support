@@ -54,12 +54,16 @@ export type IssueCategory = LaunchIssueCategory | LegacyIssueCategory;
 
 export type OperatingSystem = 'Windows' | 'Mac' | 'Linux' | 'Mobile';
 
-export type ServiceTier =
+export type TimeSessionTier = 'session_30' | 'session_50' | 'session_60';
+
+export type LegacyServiceTier =
   | 'Express $15'
   | 'Optimización $29'
   | 'Avanzado $39'
   | 'Pyme Esencial $39/mes'
   | 'Pyme Corporativo $79/mes';
+
+export type ServiceTier = TimeSessionTier | LegacyServiceTier;
 
 export type PaymentStatus = 'pending' | 'authorized' | 'paid' | 'voided' | 'refunded';
 
@@ -142,12 +146,14 @@ export type TechnicianPayoutStatus =
   | 'reversed'
   | 'cancelled';
 
+export type SpecialistCommissionPercent = 55 | 58 | 60 | 65 | 75 | 80 | 85;
+
 export interface NetTechnicianPayoutBreakdown {
   grossUsd: number;
   gateway: PaymentGateway;
   gatewayFeeUsd: number;
   netAmountUsd: number;
-  commissionPercent: 65 | 75 | 80 | 85;
+  commissionPercent: SpecialistCommissionPercent;
   technicianNetUsd: number;
   platformNetUsd: number;
 }
@@ -164,7 +170,7 @@ export interface TechnicianPayoutRecord {
   gross_amount_usd: number;
   gateway_fee_usd: number;
   net_amount_usd: number;
-  commission_percent: 65 | 75 | 80 | 85;
+  commission_percent: SpecialistCommissionPercent;
   payout_amount_usd: number;
   platform_net_usd: number;
   status: TechnicianPayoutStatus;
@@ -244,6 +250,15 @@ export interface OrganizationMember {
   sanctioned_at?: string | null;
 }
 
+export type SupportedLanguage = 'es' | 'en';
+
+export interface AiActiveGuideStep {
+  stepNumber: number;
+  title: string;
+  instruction: string;
+  disconnectWarning?: string;
+}
+
 export interface AiReceptionistTriage {
   followUpQuestions: string[];
   selfServiceSteps?: string[];
@@ -254,7 +269,23 @@ export interface AiReceptionistTriage {
   suggestedTier: ServiceTier;
   estimatedMinutes: number;
   confidenceNote: string;
-  source: 'gemini' | 'fallback';
+  source: 'gemini' | 'fallback' | 'guide';
+  /** Fase 2/3: Asistente acotado a guías revisadas bilingües (ES / EN) */
+  lang?: SupportedLanguage;
+  quotaConsumed?: boolean;
+  fallbackMode?: 'basic_prediagnosis';
+  activeGuideId?: string | null;
+  activeGuideTitle?: string | null;
+  activeStepIndex?: number;
+  totalGuideSteps?: number;
+  hasNextStep?: boolean;
+  activeStep?: AiActiveGuideStep | null;
+  quickReplies?: string[];
+  escalatedBySafety?: boolean;
+  safetyReason?: string;
+  guidePendingReview?: boolean;
+  limitReached?: 'session' | 'ip_daily' | 'global_budget';
+  remainingSessionMessages?: number;
 }
 
 export interface CategoryOption {
@@ -282,6 +313,21 @@ export interface WizardDraft {
   aiTriage?: AiReceptionistTriage | null;
 }
 
+export interface UnassignedPoolTicket {
+  id: string;
+  organization_id: string;
+  organization_name: string;
+  ticket_code: string;
+  category: IssueCategory;
+  os_type: OperatingSystem;
+  service_tier: ServiceTier;
+  price_usd: number;
+  priority: TicketPriority;
+  status: TicketStatus;
+  payment_status: PaymentStatus;
+  created_at: string;
+}
+
 export interface SupportTicket {
   id: string;
   ticket_code: string;
@@ -297,6 +343,8 @@ export interface SupportTicket {
   ai_diagnosis?: AiReceptionistTriage | null;
   human_reviewed_at?: string | null;
   human_reviewed_by?: string | null;
+  /** True cuando el ticket proviene de la bolsa sin asignar y su PII permanece oculta hasta aceptarlo */
+  is_pool_redacted?: boolean;
   client_name: string;
   client_email: string;
   client_birth_date?: string | null;
@@ -468,7 +516,7 @@ export type AssessmentRecommendation =
   | 'recommended_reject';
 
 export interface TechnicianCommissionTier {
-  id: 'base' | 'pro' | 'senior' | 'elite';
+  id: 'base' | 'incentive_fast' | 'incentive_elite' | 'pro' | 'senior' | 'elite';
   label: string;
   minIncidents: number;
   maxIncidents: number | null;

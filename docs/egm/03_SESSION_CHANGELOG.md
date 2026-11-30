@@ -4,6 +4,87 @@
 
 ---
 
+## [2026-11-29] · v3.18 Optimización UI Móvil (< 768px): Texto Justificado, Jerarquía Tipográfica, Reducción Hero e Imagen
+### Cambios implementados (74/74 pruebas aprobadas · 0 errores)
+- **1. Texto Justificado y Jerarquía Visual Profesional en Móvil (`text-justify sm:text-left hyphens-auto break-words`):**
+  - Aplicada justificación completa (`text-justify`) combinada con división automática de palabras (`hyphens-auto`) y ajuste de desbordamiento (`break-words`) a todos los párrafos y bloques de texto descriptivo en la versión móvil (introducción, sección de diagnóstico, tarjetas de soluciones, FAQ y pie de página), eliminando espacios vacíos irregulares en el margen derecho.
+  - Refinada la escala tipográfica, pesos y contrastes en pantallas estrechas (`< 768px`) manteniendo intacta la vista de escritorio (`>= 768px`).
+- **2. Optimización Hero y Carrusel en Móvil (`HeroSection.tsx`):**
+  - Reducido el espacio vertical antes de la imagen principal del hero (`pt-4 sm:pt-14 pb-8 sm:pb-12`), mejorando la densidad y compacidad visual.
+  - Reducido el selector del carrusel / cápsula de puntos de progreso un 20% en pantallas móviles (`scale-[0.8] sm:scale-100 origin-bottom-right`).
+- **3. Integridad y Pruebas:**
+  - Respetada estrictamente la paleta de colores original, el fondo base, la lógica funcional, los precios en USD (`$15`, `$29`, `$39`) y las pruebas automatizadas (74/74 aprobadas).
+
+---
+
+## [2026-11-29] · v3.17 Correcciones Fase 2 (Bloque 1) + Documento Legal (Bloque 2) + Fase 3 · Entrega 1: Portal Público y Asistente IA Bilingüe (ES / EN)
+### Cambios implementados (Bloque 1 + Bloque 2 + Fase 3 Entrega 1 · 74/74 pruebas aprobadas · 0 errores)
+- **Bloque 1 · 3 Correcciones Obligatorias de Fase 2:**
+  1. **IP real detrás de Google Cloud Run sin spoofing (`server.ts`, `src/utils/aiAssistantGuard.ts`):**
+     - Configurado `app.set('trust proxy', resolveTrustProxyHops(...))` con número explícito de saltos (`TRUST_PROXY_HOPS`, default `1` para Cloud Run; prohibido booleano `true`).
+     - Eliminada la lectura de `x-forwarded-for.split(',')[0]` en `createRateLimiter`, `GET /api/public/geo-currency` y `POST /api/ai/receptionist`; ahora se consume `req.ip` resuelto por Express y normalizado con `normalizeClientIp` + hash `SHA-256` (`hashClientIpKey`).
+     - Prueba HTTP anti-spoofing añadida: `X-Forwarded-For: 1.1.1.1, 203.0.113.50` y `9.9.9.9, 203.0.113.50` se agrupan bajo `203.0.113.50` y bloquean en el límite `ip_daily`.
+  2. **Contadores persistentes y atómicos en Supabase (`supabase/migrations/20261129010000_ai_assistant_quota_counters.sql`, `supabase/schema.sql`, `src/utils/aiAssistantGuard.ts`, `server.ts`):**
+     - Tabla `public.ai_assistant_usage_counters` (RLS + `REVOKE ALL FROM anon, authenticated`) y RPC atómica única `public.consume_ai_assistant_quota` (`INSERT ... ON CONFLICT DO UPDATE`) exclusiva para `service_role`. Fallback en memoria únicamente para pruebas unitarias y desarrollo local sin Supabase.
+  3. **Botones rápidos sin consumo de cuota, límites amigables para oficina y guías bilingües (`src/data/safeTroubleshootingGuides.ts`, `src/utils/aiAssistantGuard.ts`, `src/services/aiService.ts`, `server.ts`, `src/components/DiagnosticWizard.tsx`):**
+     - Navegación local de pasos (`navigationMode: 'local_step'`) con `0` llamadas a Gemini y `0` consumo de cuota (`source: 'guide'`, `quotaConsumed: false`).
+     - Nuevos límites por defecto: **`8` llamadas IA/sesión**, **`60` llamadas IA/IP/día (UTC)** y **`$5.00 USD/día`** global (`$0.002/llamada`).
+     - Las 9 guías migradas a `reviewed: { es: false, en: false }` con contenido completo en español e inglés y compuerta estricta por idioma (`reviewed[lang] === true`).
+- **Bloque 2 · Documento para Revisión Legal (`docs/legal/revision-abogado.md`):**
+  - Creado el documento consolidado con lista de verificación de 10 puntos para abogado y 4 apartados detallados: subprocesadores reales, brecha exacta entre retención declarada e implementada, reemplazo de `client_birth_date` por declaración `+18` en clientes (manteniendo fecha + ID en KYC de técnicos) y estrategia de publicación legal en inglés para Entrega 2. **`src/components/LegalDocsModal.tsx` permanece intacto.**
+- **Bloque 3 · Fase 3 · Entrega 1 (Solo ES y EN — Portal Público y Asistente IA):**
+  - Creados `src/context/LanguageContext.tsx` (persistencia en `localStorage` bajo `rs365_language_v1` y sincronización de `document.documentElement.lang`) y `src/i18n/publicPortalTranslations.ts`.
+  - Selector visible **`ES / EN`** en `Header` (desktop + drawer móvil) y traducción completa ES/EN de `Header`, `HeroSection`, `LandingSections`, `FaqSection`, `Footer`, `CookieConsentBanner`, `DiagnosticWizard`, `StickySectionNav` y `ScrollProgressRail`.
+  - Respuestas del asistente IA 100% en español o 100% en inglés según `lang` (pre-clasificador de alto riesgo, guías revisadas, advertencias de desconexión, filtro de seguridad y fallback honesto *"Pre-diagnóstico básico"* / *"Basic pre-diagnosis"*).
+
+### Verificación técnica (TDD + Playwright + Quality Gates)
+- `npm run lint` (`tsc --noEmit`): **0 errores**.
+- `npm test`: **74/74 pruebas aprobadas** (`fail 0`).
+- `npm run build` (`vite build`): **0 errores** · chunk principal `< 500 kB`, `AdminPanelView` aislado con `React.lazy`.
+- `npm run factory:gate`: exit `0`.
+- Verificación visual en navegador real (`playwright-cli` en `1440×900` y `390×844`): persistencia `ES → EN` tras recarga, `0` fugas de español en vista inglesa, respuesta `"Basic pre-diagnosis"` + disclaimer en inglés, `0 px` de desbordamiento horizontal y `0` errores en consola.
+
+---
+
+## [2026-11-29] · v3.16 Fase 2: Asistente IA Gratuito Acotado a Guías Revisadas, Seguridad Determinista y Límites de Gasto + ADRs (Orden 4→5→7→6)
+### Cambios implementados (Solo Fase 2 + ADRs actualizados · 72/72 pruebas aprobadas · 0 errores)
+- **1. Actualización de ADRs y Nuevo Orden Oficial (`docs/egm/01_DECISION_LOG.md`):**
+  - Documentado el orden oficial **`Fase 4 → Fase 5 → Fase 7 → Fase 6`**, actualizaciones a **ADR-08** (solo técnicos `Disponible`, botón reintentar tras `void`, *"Sin datos aún"* sin historial), **ADR-09** (invitación opaca no omite KYC ni evaluación), **ADR-11** (`audit_logs` append-only, cero números de cuenta bancaria, liberación solo tras garantía), **ADR-12** (Cloud Scheduler con OIDC e idempotencia) y nuevo **ADR-13** (evidencia doble de sesión + registro de No-Show repetido).
+- **2. Catálogo de Guías Pre-Escritas Reversibles (`src/data/safeTroubleshootingGuides.ts`):**
+  - Creadas **9 guías paso a paso** exclusivamente reversibles para Windows, todas inicializadas con **`reviewed: false`** por defecto hasta auditoría humana, con `disconnectWarning` explícito antes de pasos que corten internet (Wi-Fi, renovación IP/DNS y VPN).
+- **3. Motor Determinista de Seguridad, Límites y Fallback Honesto (`src/utils/aiAssistantGuard.ts`, `server.ts`, `src/types/support.ts`, `src/services/aiService.ts`, `src/components/DiagnosticWizard.tsx`):**
+  - **Pre-clasificador determinista antes de Gemini:** escala directamente a especialista sin autoayuda ni gasto IA ante malware/virus, pérdida de archivos, BSOD repetidos, fallo de disco, cuenta hackeada o datos bancarios.
+  - **Regla estricta `reviewed === true` + 1 paso a la vez:** Gemini solo selecciona guías aprobadas del catálogo y explica un paso por turno; si una guía está en `false` o el modelo falla, responde honestamente con **"Pre-diagnóstico básico"** sin improvisar pasos ni afirmar causas.
+  - **Filtro determinista post-modelo:** bloquea pasos destructivos (`regedit`, `diskpart`, `format`, `rm -rf`, desactivar Defender/Firewall) y solicitudes de contraseñas, códigos 2FA/OTP o acceso remoto.
+  - **Límites en servidor:** `6` mensajes/sesión, `18` mensajes/IP/día (UTC) y tope diario global de gasto IA de `$5.00 USD/día` (`$0.002/llamada` estimado, configurable por variables de entorno), sin OTP y con registro de métrica **"resuelto por IA"** en `public.ai_interactions` (`resolved_without_ticket: true`).
+  - **UI del chat (`DiagnosticWizard.tsx`):** botones de respuesta rápida dinámicos, banner ámbar de advertencia antes de cortes de red, trazabilidad de `sessionId` y aviso visible *"La IA puede equivocarse. Tú decides cada paso."*
+
+### Verificación técnica (TDD + Quality Gates)
+- `npm run lint` (`tsc --noEmit`): **0 errores**.
+- `npm test`: **72/72 pruebas aprobadas** (`fail 0`, incluyendo 4 pruebas unitarias en `src/utils/aiAssistantGuard.test.ts` + prueba HTTP integral de Fase 2 en `src/server/server.test.ts`).
+- `npm run build` (`vite build`): **0 errores** · chunk principal `429.30 kB` (`gzip: 103.72 kB`, `< 500 kB`), `AdminPanelView` aislado con `React.lazy` (`179.69 kB`).
+- `npm run factory:gate`: exit `0` sin errores.
+
+---
+
+## [2026-11-29] · v3.15 Fase 1: Blindaje RLS Marketplace, Textos Honestos, USD Único, Lista de Espera Pyme y ADRs A–E
+### Cambios implementados (Solo Fase 1 + ADRs aprobados · 67/67 pruebas aprobadas · 0 errores)
+- **1. ADRs Registrados (`docs/egm/01_DECISION_LOG.md`):**
+  - Documentados **ADR-08 (ADR-A Despacho atómico)**, **ADR-09 (ADR-B Invitaciones opacas con origen)**, **ADR-10 (ADR-C Panel de métricas reales del dueño)**, **ADR-11 (ADR-D Liquidaciones semanales manuales con referencia y `audit_logs`)** y **ADR-12 (ADR-E Google Cloud Scheduler obligatorio)**, más reglas de gobierno para Fase 2 y Fase 3 (solo ES/EN).
+- **2. Blindaje RLS Marketplace y Bolsa Sin PII (`supabase/migrations/20261129000000_rls_marketplace_isolation.sql`, `supabase/schema.sql`, `server.ts`, `src/utils/ticketLogic.ts`, `src/services/supportAdapter.ts`, `src/types/support.ts`):**
+  - Migración SQL idempotente con `public.is_org_staff_manager(uuid)`, endurecimiento de políticas RLS en `tickets`, `ticket_messages` y `remote_sessions` para que `technician` únicamente vea/acceda a sus propios tickets asignados, y RPC `public.get_unassigned_ticket_pool()` que expone exclusivamente metadatos sin PII de tickets sin asignar con `payment_status = 'authorized'` y `status = 'ready_to_connect'`.
+  - Endurecido `public.claim_ticket_atomically` para exigir `payment_status = 'authorized'`, restringido `GET /api/tickets/:code` mediante `canOperatorReadTicketPii` (`403` para técnicos no asignados), añadido `GET /api/operator/ticket-pool` y script de prueba SQL transaccional `scripts/verify-rls-isolation.sql`.
+- **3. Honestidad Comercial, Windows Activo, USD Único y Standby Pyme (`src/config/features.ts`, `src/config/businessConfig.ts`, `src/utils/adminLogic.ts`, `src/context/CurrencyContext.tsx`, `Header.tsx`, `HeroSection.tsx`, `LandingSections.tsx`, `DiagnosticWizard.tsx`, `FaqSection.tsx`, `ConnectionRoom.tsx`):**
+  - Bloqueada la interfaz pública a **USD únicamente** (eliminado selector de país/moneda del header y precios), retiradas afirmaciones sin respaldo (*"Más solicitado"*, tiempos estimados sin histórico, *"especialista certificado"*, add-on duplicado `$12`), unificado el lenguaje de garantía (*Preautorización → captura tras confirmación → liberación a `$0 USD`*), aclarado **Windows activo · Mac, Linux y Mobile: Pronto**, y movidos planes Pyme mensuales detrás de `ENABLE_PYME_PLANS: false` mostrando **Lista de espera Pyme** (standby no destructivo).
+
+### Verificación técnica (TDD + Quality Gates)
+- `npm run lint` (`tsc --noEmit`): **0 errores**.
+- `npm test`: **67/67 pruebas aprobadas** (`fail 0`, incluyendo prueba unitaria/paridad SQL de Fase 1 en `src/utils/ticketLogic.test.ts` e integración HTTP en `src/server/server.test.ts`).
+- `npm run build` (`vite build`): **0 errores** · chunk principal `428.89 kB` (`gzip: 104.24 kB`, `< 500 kB`), `AdminPanelView` aislado en chunk `React.lazy` (`179.69 kB`).
+- `npm run factory:gate`: exit `0` sin errores.
+
+---
+
 ## [2026-11-29] · v3.14 Fase 0: Endurecimiento Financiero, Acceso Estricto de Salas y Correcciones Críticas de UI
 ### Cambios implementados (Solo Fase 0 aprobada)
 - **1. Seguridad de Captura Financiera (`server.ts`, `src/utils/ticketLogic.ts`, `src/App.tsx`):**

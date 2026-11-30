@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Menu, Moon, ShieldCheck, Sun, Ticket, UserCircle2, X } from 'lucide-react';
+import { Globe, Menu, Moon, ShieldCheck, Sun, Ticket, UserCircle2, X } from 'lucide-react';
 import { FEATURE_FLAGS } from '../config/features';
+import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
+import { PUBLIC_COPY } from '../i18n/publicPortalTranslations';
 import type { AppView, UserAccountProfile, UserRole } from '../types/support';
-import { CountrySelector } from './CountrySelector';
 
 const OPERATOR_ROLES: ReadonlySet<UserRole> = new Set<UserRole>([
   'owner',
@@ -24,18 +25,6 @@ interface HeaderProps {
   onReturnHome: () => void;
 }
 
-const NAV_ITEMS = [
-  { id: 'diagnostico', label: 'Diagnóstico' },
-  { id: 'como-funciona', label: 'Cómo funciona' },
-  { id: 'servicios', label: 'Servicios' },
-  {
-    id: 'planes-empresas',
-    label: FEATURE_FLAGS.ENABLE_SAAS_MULTITENANT
-      ? 'Planes y SaaS'
-      : 'Planes y Tarifas',
-  },
-];
-
 export function Header({
   currentUser,
   onNavigateSection,
@@ -47,6 +36,22 @@ export function Header({
 }: HeaderProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const { isDark, toggleTheme } = useTheme();
+  const { language, setLanguage } = useLanguage();
+  const t = PUBLIC_COPY[language].header;
+
+  const navItems = [
+    { id: 'diagnostico', label: t.navDiagnostic },
+    { id: 'como-funciona', label: t.navHowItWorks },
+    { id: 'servicios', label: t.navServices },
+    {
+      id: 'planes-empresas',
+      label: FEATURE_FLAGS.ENABLE_SAAS_MULTITENANT
+        ? t.navPlansSaas
+        : FEATURE_FLAGS.ENABLE_PYME_PLANS
+          ? t.navPlansRates
+          : t.navRates,
+    },
+  ];
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -73,8 +78,8 @@ export function Header({
   );
 
   const userShortLabel = currentUser
-    ? String(currentUser.full_name ?? '').trim().split(/\s+/)[0] || 'Mi Cuenta'
-    : 'Acceder';
+    ? String(currentUser.full_name ?? '').trim().split(/\s+/)[0] || t.myAccount
+    : t.signIn;
 
   return (
     <header className="sticky top-0 z-40 bg-white/90 dark:bg-[#0B1528]/92 backdrop-blur-md border-b border-slate-200/80 dark:border-[#1E3356] shadow-[0_1px_12px_rgba(11,21,40,0.04)] dark:shadow-[0_2px_18px_rgba(2,6,18,0.45)] transition-colors duration-200">
@@ -100,10 +105,10 @@ export function Header({
 
         {/* Zone 2: Clean single-line navigation links with animated underline */}
         <nav
-          aria-label="Navegación principal"
+          aria-label={t.navAria}
           className="hidden lg:flex items-center gap-3 xl:gap-5 text-[13px] xl:text-sm font-medium text-slate-700 dark:text-slate-300"
         >
-          {NAV_ITEMS.map((item) => (
+          {navItems.map((item) => (
             <a
               key={item.id}
               href={`#${item.id}`}
@@ -118,17 +123,50 @@ export function Header({
           ))}
         </nav>
 
-        {/* Zone 3: Country selector + Theme toggle + Account access + Primary Diagnostic CTA + Secondary Tech Portal + Mobile Menu Button */}
+        {/* Zone 3: Language Switcher + Theme toggle + Account access + Primary CTA + Mobile Menu Button */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <CountrySelector variant="header" align="right" testId="header-country-selector" />
+          {/* Visible ES / EN Language Selector */}
+          <div
+            role="group"
+            aria-label={t.languageSwitcherAria}
+            data-testid="header-language-switcher"
+            className="inline-flex items-center p-0.5 rounded-lg border border-slate-200/90 dark:border-[#243B63] bg-slate-50 dark:bg-[#11203B] shrink-0"
+          >
+            <button
+              type="button"
+              data-testid="lang-btn-es"
+              aria-pressed={language === 'es'}
+              onClick={() => setLanguage('es')}
+              className={`px-2 py-1 text-[11px] font-bold rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                language === 'es'
+                  ? 'bg-[#0B1528] dark:bg-[#2563EB] text-white shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0B1528] dark:hover:text-white'
+              }`}
+            >
+              ES
+            </button>
+            <button
+              type="button"
+              data-testid="lang-btn-en"
+              aria-pressed={language === 'en'}
+              onClick={() => setLanguage('en')}
+              className={`px-2 py-1 text-[11px] font-bold rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                language === 'en'
+                  ? 'bg-[#0B1528] dark:bg-[#2563EB] text-white shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0B1528] dark:hover:text-white'
+              }`}
+            >
+              EN
+            </button>
+          </div>
 
           <button
             type="button"
             onClick={toggleTheme}
             data-testid="header-theme-toggle"
-            aria-label={isDark ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+            aria-label={isDark ? t.switchToLight : t.switchToDark}
             aria-pressed={isDark}
-            title={isDark ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+            title={isDark ? t.switchToLight : t.switchToDark}
             className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200/90 dark:border-[#243B63] bg-white dark:bg-[#11203B] text-[#0B1528] dark:text-[#FBBF24] hover:bg-slate-100 dark:hover:bg-[#172B4F] hover:border-slate-300 dark:hover:border-[#3B82F6]/60 shadow-xs active:scale-[0.96] transition-all duration-200 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] cursor-pointer"
           >
             {isDark ? (
@@ -149,7 +187,7 @@ export function Header({
               className="hidden md:inline-flex lg:hidden xl:inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-600 hover:text-[#0B1528] hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
             >
               <Ticket className="w-3.5 h-3.5 text-[#10B981]" aria-hidden="true" />
-              <span>Mi ticket</span>
+              <span>{t.myTicket}</span>
             </button>
           )}
 
@@ -163,7 +201,7 @@ export function Header({
               }}
               className="hidden lg:inline-flex items-center justify-center px-2.5 py-2 text-xs font-medium text-slate-600 hover:text-[#0B1528] hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
             >
-              Centro de Operaciones
+              {t.operationsCenter}
             </button>
           )}
 
@@ -177,7 +215,7 @@ export function Header({
               }}
               className="hidden lg:inline-flex items-center justify-center px-2.5 py-2 text-xs font-semibold text-[#0B1528] bg-slate-100 hover:bg-slate-200/80 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
             >
-              Panel Ejecutivo
+              {t.executivePanel}
             </button>
           )}
 
@@ -200,12 +238,12 @@ export function Header({
             data-testid="header-start-diagnostic"
             className="hidden sm:inline-flex items-center justify-center px-3 xl:px-4 py-2 text-xs font-semibold rounded-lg bg-[#2563EB] text-white hover:bg-[#1D4ED8] shadow-xs active:scale-[0.98] transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
           >
-            Iniciar diagnóstico
+            {t.startDiagnostic}
           </button>
 
           <button
             type="button"
-            aria-label={mobileMenuOpen ? 'Cerrar menú de navegación' : 'Abrir menú de navegación'}
+            aria-label={mobileMenuOpen ? t.closeMenu : t.openMenu}
             aria-expanded={mobileMenuOpen}
             onClick={() => setMobileMenuOpen((prev) => !prev)}
             className="lg:hidden inline-flex items-center justify-center w-11 h-11 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
@@ -218,8 +256,8 @@ export function Header({
       {/* Mobile & Tablet Navigation Drawer */}
       {mobileMenuOpen && (
         <div className="lg:hidden max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-slate-200 bg-white/95 backdrop-blur-md px-4 py-4 space-y-3 animate-fade-up">
-          <nav aria-label="Navegación móvil" className="flex flex-col gap-1">
-            {NAV_ITEMS.map((item) => (
+          <nav aria-label={t.mobileNavAria} className="flex flex-col gap-1">
+            {navItems.map((item) => (
               <a
                 key={item.id}
                 href={`#${item.id}`}
@@ -234,7 +272,42 @@ export function Header({
             ))}
           </nav>
           <div className="pt-2 border-t border-slate-100 dark:border-[#1E3356] space-y-2">
-            <CountrySelector variant="mobile" testId="mobile-country-selector" />
+            <div className="w-full min-h-[44px] flex items-center justify-between gap-2 px-4 py-2 text-sm font-semibold text-[#0B1528] dark:text-[#F1F5F9] bg-slate-50 dark:bg-[#11203B] border border-slate-200 dark:border-[#243B63] rounded-lg">
+              <span className="inline-flex items-center gap-2">
+                <Globe className="w-4 h-4 text-[#2563EB]" aria-hidden="true" />
+                <span>{t.languageLabel}</span>
+              </span>
+              <div
+                role="group"
+                aria-label={t.languageSwitcherAria}
+                className="inline-flex items-center gap-1"
+              >
+                <button
+                  type="button"
+                  aria-pressed={language === 'es'}
+                  onClick={() => setLanguage('es')}
+                  className={`px-2.5 py-1 text-xs font-bold rounded-md transition-colors ${
+                    language === 'es'
+                      ? 'bg-[#0B1528] text-white'
+                      : 'bg-white text-slate-600 border border-slate-200'
+                  }`}
+                >
+                  ES
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={language === 'en'}
+                  onClick={() => setLanguage('en')}
+                  className={`px-2.5 py-1 text-xs font-bold rounded-md transition-colors ${
+                    language === 'en'
+                      ? 'bg-[#0B1528] text-white'
+                      : 'bg-white text-slate-600 border border-slate-200'
+                  }`}
+                >
+                  EN
+                </button>
+              </div>
+            </div>
             <button
               type="button"
               onClick={toggleTheme}
@@ -248,10 +321,10 @@ export function Header({
                 ) : (
                   <Moon className="w-4 h-4 text-[#2563EB]" aria-hidden="true" />
                 )}
-                <span>Apariencia</span>
+                <span>{t.appearance}</span>
               </span>
               <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                {isDark ? 'Modo oscuro' : 'Modo claro'}
+                {isDark ? t.darkMode : t.lightMode}
               </span>
             </button>
             <button
@@ -259,7 +332,7 @@ export function Header({
               onClick={() => handleNavClick('diagnostico')}
               className="w-full min-h-[44px] px-4 py-2.5 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors"
             >
-              Iniciar diagnóstico gratuito
+              {t.startFreeDiagnostic}
             </button>
             {onOpenTicketLookup && (
               <button
@@ -270,8 +343,8 @@ export function Header({
                 }}
                 className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#0B1528] bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors"
               >
-                <Ticket className="w-4 h-4 text-emerald-700" aria-hidden="true" />
-                <span>Retomar mi ticket (RS-XXXX)</span>
+                <Ticket className="w-4 h-4 text-[#2563EB]" aria-hidden="true" />
+                <span>{t.resumeTicket}</span>
               </button>
             )}
             <button
@@ -282,7 +355,7 @@ export function Header({
               }}
               className="w-full min-h-[44px] px-4 py-2.5 text-sm font-semibold text-[#0B1528] bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors"
             >
-              {currentUser ? `Cuenta (${userShortLabel})` : 'Acceder / Registrarse (+18)'}
+              {currentUser ? t.accountLabel(userShortLabel) : t.signInRegister}
             </button>
             {isOperator && (
               <button
@@ -293,7 +366,7 @@ export function Header({
                 }}
                 className="w-full min-h-[44px] px-4 py-2.5 text-sm font-medium text-slate-700 hover:text-[#0B1528] bg-slate-50 hover:bg-slate-100 rounded-lg transition-colors"
               >
-                Centro de Operaciones (Especialistas)
+                {t.operationsCenterMobile}
               </button>
             )}
             {isExecutiveAdmin && onOpenAdminPanel && (
@@ -305,7 +378,7 @@ export function Header({
                 }}
                 className="w-full min-h-[44px] px-4 py-2.5 text-sm font-semibold text-white bg-[#0B1528] hover:bg-slate-800 rounded-lg transition-colors"
               >
-                Panel Ejecutivo (/admin)
+                {t.executivePanelMobile}
               </button>
             )}
           </div>

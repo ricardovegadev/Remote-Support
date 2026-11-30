@@ -1,17 +1,21 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
-  ArrowLeft,
+  ArrowUpRight,
   BarChart3,
   DollarSign,
-  Globe,
+  Headphones,
+  LayoutDashboard,
   Lock,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Percent,
   ShieldAlert,
   ShieldCheck,
   Tag,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   AdminTab,
@@ -32,6 +36,7 @@ import type {
 } from '../../types/support';
 import { canAccessAdminPanel } from '../../utils/adminLogic';
 import { getRoleLabel } from '../../utils/rbac';
+import { getInitials } from '../../utils/ticketLogic';
 import { AdminFinanceTab } from './AdminFinanceTab';
 import { AdminPlansTab } from './AdminPlansTab';
 import { AdminCommissionsAccessTab } from './AdminCommissionsAccessTab';
@@ -75,43 +80,67 @@ export interface AdminPanelViewProps {
   onOpenAuthModal: () => void;
 }
 
-const ADMIN_TABS: Array<{
+interface AdminTabItem {
   id: AdminTab;
   label: string;
   shortLabel: string;
   icon: React.ComponentType<{ className?: string }>;
+  badge?: string;
+}
+
+const ADMIN_NAV_GROUPS: Array<{
+  groupLabel: string;
+  items: AdminTabItem[];
 }> = [
   {
-    id: 'finance',
-    label: 'Finanzas y Operación',
-    shortLabel: 'Finanzas',
-    icon: DollarSign,
+    groupLabel: 'GENERAL',
+    items: [
+      {
+        id: 'finance',
+        label: 'Finanzas y Operación',
+        shortLabel: 'Finanzas',
+        icon: DollarSign,
+      },
+      {
+        id: 'plans',
+        label: 'Planes y Tarifas',
+        shortLabel: 'Planes',
+        icon: Tag,
+      },
+    ],
   },
   {
-    id: 'plans',
-    label: 'Planes y Tarifas',
-    shortLabel: 'Planes',
-    icon: Tag,
+    groupLabel: 'GOBERNANZA',
+    items: [
+      {
+        id: 'commissions_access',
+        label: 'Comisiones y Accesos',
+        shortLabel: 'Comisiones',
+        icon: Percent,
+      },
+    ],
   },
   {
-    id: 'commissions_access',
-    label: 'Comisiones y Accesos',
-    shortLabel: 'Comisiones',
-    icon: Percent,
-  },
-  {
-    id: 'analytics',
-    label: 'Analítica de Interacción',
-    shortLabel: 'Analítica',
-    icon: BarChart3,
-  },
-  {
-    id: 'telemetry',
-    label: 'Telemetría en Vivo',
-    shortLabel: 'Telemetría',
-    icon: Activity,
+    groupLabel: 'OBSERVABILIDAD',
+    items: [
+      {
+        id: 'analytics',
+        label: 'Analítica de Interacción',
+        shortLabel: 'Analítica',
+        icon: BarChart3,
+      },
+      {
+        id: 'telemetry',
+        label: 'Telemetría en Vivo',
+        shortLabel: 'Telemetría',
+        icon: Activity,
+        badge: 'LIVE',
+      },
+    ],
   },
 ];
+
+const ADMIN_TABS: AdminTabItem[] = ADMIN_NAV_GROUPS.flatMap((group) => group.items);
 
 const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   currentUser,
@@ -143,7 +172,19 @@ const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   onOpenAuthModal,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('finance');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
 
   const access = useMemo(
     () => canAccessAdminPanel(currentUser, members),
@@ -210,117 +251,283 @@ const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     access.resolvedRole === 'owner' ? 'owner' : 'admin'
   );
 
-  const renderSidebarNav = (onSelectExtra?: () => void) => (
-    <div className="flex h-full flex-col justify-between bg-[#0B1528] text-white">
-      <div>
-        <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#2563EB]">
-              <ShieldCheck className="h-5 w-5 text-white" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-sm font-bold tracking-tight truncate">
-                Remote Support 365
-              </p>
-              <p className="text-[11px] font-medium text-emerald-400">
-                Panel Ejecutivo · /admin
-              </p>
-            </div>
-          </div>
-          {onSelectExtra && (
+  const handleTabSelect = (tabId: AdminTab) => {
+    setActiveTab(tabId);
+    setMobileMenuOpen(false);
+  };
+
+  const renderSidebarContent = (isMobile: boolean) => {
+    const isCompact = !isMobile && sidebarCollapsed;
+
+    return (
+      <div className="flex flex-col h-full bg-[#0B1528] text-white border-r border-[#16243E] select-none">
+        {/* Cabecera */}
+        <div
+          className={`h-16 px-4 border-b border-[#16243E] flex items-center ${
+            isCompact ? 'justify-center' : 'justify-between'
+          } gap-2 shrink-0`}
+        >
+          {!isCompact && (
             <button
               type="button"
-              onClick={onSelectExtra}
-              aria-label="Cerrar menú administrativo"
-              className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white lg:hidden"
+              onClick={() => handleTabSelect('finance')}
+              className="flex items-center gap-3 text-left min-w-0"
             >
-              <X className="h-5 w-5" />
+              <span
+                aria-hidden="true"
+                className="w-9 h-9 rounded-xl bg-[#2563EB] text-white flex items-center justify-center shrink-0 shadow-[0_0_20px_rgba(37,99,235,0.4)]"
+              >
+                <Headphones className="w-4 h-4" strokeWidth={2.2} />
+              </span>
+              <span className="min-w-0 leading-tight">
+                <span className="block text-[13px] font-bold tracking-[0.04em] text-white truncate">
+                  REMOTE SUPPORT
+                </span>
+                <span className="block text-[10px] font-medium tracking-[0.14em] text-[#94A3B8] truncate mt-0.5">
+                  365 · PANEL EJECUTIVO
+                </span>
+              </span>
+            </button>
+          )}
+
+          {isMobile ? (
+            <button
+              type="button"
+              aria-label="Cerrar menú lateral"
+              onClick={() => setMobileMenuOpen(false)}
+              className="p-1.5 rounded-lg text-[#94A3B8] hover:text-white hover:bg-[#162847] transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label={
+                sidebarCollapsed
+                  ? 'Expandir menú lateral'
+                  : 'Colapsar menú lateral'
+              }
+              onClick={() => setSidebarCollapsed((prev) => !prev)}
+              className="p-1.5 rounded-lg text-[#94A3B8] hover:text-white hover:bg-[#162847] transition-colors shrink-0"
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
             </button>
           )}
         </div>
 
-        <nav aria-label="Navegación del Panel Ejecutivo" className="p-3 space-y-1">
-          {ADMIN_TABS.map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setActiveTab(tab.id);
-                  onSelectExtra?.();
-                }}
-                aria-current={isActive ? 'page' : undefined}
-                className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition ${
-                  isActive
-                    ? 'bg-[#2563EB] text-white shadow-xs'
-                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{tab.label}</span>
-              </button>
-            );
-          })}
+        {/* Espacio de Trabajo */}
+        {!isCompact && (
+          <div className="px-3.5 pt-4 pb-2 relative">
+            <div
+              data-testid="admin-sidebar-workspace-badge"
+              className="w-full rounded-xl bg-[#111E35] border border-[#1E2E4A] px-3 py-2.5 flex items-center gap-2.5 text-left"
+            >
+              <span className="w-8 h-8 rounded-lg bg-[#1B2B48] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                RS
+              </span>
+              <span className="min-w-0 leading-tight">
+                <span className="block text-xs font-semibold text-white truncate">
+                  Remote Support 365
+                </span>
+                <span className="block text-[11px] text-[#94A3B8] truncate">
+                  Panel Ejecutivo · /admin
+                </span>
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Grupos de Navegación */}
+        <nav
+          aria-label="Navegación del Panel Ejecutivo"
+          className="flex-1 px-3 py-3 space-y-5 overflow-y-auto scrollbar-transparent"
+        >
+          {ADMIN_NAV_GROUPS.map((group) => (
+            <div key={group.groupLabel} className="space-y-1">
+              {!isCompact && (
+                <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.1em] text-[#94A3B8]">
+                  {group.groupLabel}
+                </p>
+              )}
+
+              {group.items.map((tab) => {
+                const Icon = tab.icon;
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-current={isActive ? 'page' : undefined}
+                    title={isCompact ? tab.label : undefined}
+                    onClick={() => handleTabSelect(tab.id)}
+                    className={`w-full flex items-center ${
+                      isCompact ? 'justify-center px-2' : 'justify-between px-3'
+                    } py-2.5 rounded-xl text-[13px] transition-colors border-l-[3px] ${
+                      isActive
+                        ? 'bg-[#162C52] border-[#3B82F6] text-white font-semibold shadow-sm'
+                        : 'border-transparent text-[#94A3B8] hover:bg-[#11213D] hover:text-white font-medium'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          isActive ? 'text-[#60A5FA]' : 'text-[#94A3B8]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      {!isCompact && (
+                        <span className="truncate">{tab.label}</span>
+                      )}
+                    </span>
+
+                    {!isCompact && tab.badge !== undefined && (
+                      <span
+                        className={`font-mono tabular-nums text-[10px] font-semibold px-2 py-0.5 rounded-md ${
+                          isActive
+                            ? 'bg-[#2563EB] text-white'
+                            : 'bg-[#1B2D4B] text-[#94A3B8]'
+                        }`}
+                      >
+                        {tab.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
-      </div>
 
-      <div className="border-t border-white/10 p-4 space-y-3">
-        <div className="rounded-xl bg-white/5 px-3 py-2.5">
-          <p className="text-xs font-semibold text-white truncate">
-            {currentUser.full_name}
-          </p>
-          <p className="text-[11px] text-emerald-400 font-medium">
-            {resolvedRoleLabel}
-          </p>
-        </div>
+        {/* Pie de Barra Lateral */}
+        <div className="p-3.5 border-t border-[#16243E] space-y-3 shrink-0">
+          {!isCompact && (
+            <div className="rounded-xl bg-[#0F1C33] border border-[#1C2C49] p-3.5 space-y-1.5">
+              <Zap className="w-4 h-4 text-[#3B82F6]" aria-hidden="true" />
+              <p className="text-xs font-semibold text-white">
+                Panel Ejecutivo
+              </p>
+              <p className="text-[11px] text-[#94A3B8] leading-relaxed">
+                Gobernanza financiera, tarifas, comisiones y telemetría aislada.
+              </p>
+            </div>
+          )}
 
-        <div className="space-y-1.5">
           <button
             type="button"
-            onClick={onNavigateDashboard}
-            className="flex w-full items-center gap-2 rounded-lg border border-white/15 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10"
+            data-testid="admin-sidebar-operations-link"
+            title={isCompact ? 'Centro de Operaciones (/dashboard)' : undefined}
+            aria-label={isCompact ? 'Ir al Centro de Operaciones' : undefined}
+            onClick={() => {
+              setMobileMenuOpen(false);
+              onNavigateDashboard();
+            }}
+            className={`w-full min-h-[44px] rounded-xl bg-[#162C52] hover:bg-[#1D3A6B] border border-[#2563EB]/40 text-xs font-semibold text-white flex items-center transition-colors ${
+              isCompact ? 'justify-center px-2' : 'justify-between px-3 py-2'
+            }`}
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Volver a Operaciones (/dashboard)
+            {!isCompact && <span>Centro de Operaciones</span>}
+            <LayoutDashboard
+              className="w-4 h-4 text-[#10B981] shrink-0"
+              aria-hidden="true"
+            />
           </button>
+
           <button
             type="button"
-            onClick={onNavigateHome}
-            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-300 hover:bg-white/10 hover:text-white"
+            data-testid="admin-sidebar-public-portal-link"
+            title={isCompact ? 'Portal Cliente' : undefined}
+            aria-label={isCompact ? 'Ir al Portal Cliente' : undefined}
+            onClick={() => {
+              setMobileMenuOpen(false);
+              onNavigateHome();
+            }}
+            className={`w-full min-h-[44px] rounded-xl bg-[#111E35] hover:bg-[#162847] border border-[#1E2E4A] text-xs font-medium text-[#CBD5E1] hover:text-white flex items-center transition-colors ${
+              isCompact ? 'justify-center px-2' : 'justify-between px-3 py-2'
+            }`}
           >
-            <Globe className="h-3.5 w-3.5" />
-            Portal Cliente (/)
+            {!isCompact && <span>Portal Cliente</span>}
+            <ArrowUpRight
+              className="w-4 h-4 text-[#60A5FA] shrink-0"
+              aria-hidden="true"
+            />
           </button>
+
+          <div
+            className={`flex items-center ${
+              isCompact ? 'justify-center' : 'justify-between'
+            } gap-2 px-1`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-full bg-[#1E2E4A] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                {getInitials(currentUser.full_name)}
+              </span>
+              {!isCompact && (
+                <div className="min-w-0 leading-tight">
+                  <p className="text-xs font-semibold text-white truncate">
+                    {currentUser.full_name}
+                  </p>
+                  <p className="text-[11px] text-[#94A3B8] truncate">
+                    {currentUser.email || 'Cuenta administrativa'}
+                  </p>
+                  <p className="text-[10px] font-semibold text-[#60A5FA] truncate mt-0.5">
+                    RBAC · {resolvedRoleLabel}
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex overflow-x-clip">
-      {/* Sidebar Desktop / Tablet */}
-      <aside className="hidden lg:block lg:w-64 lg:shrink-0">
-        <div className="sticky top-0 h-screen">{renderSidebarNav()}</div>
+    <div
+      data-testid="admin-panel"
+      className="min-h-screen flex bg-[#F6F8FB] text-[#0F172A] overflow-x-clip"
+    >
+      {/* Desktop Full-Height Sticky & Collapsible Sidebar (260px exact width) */}
+      <aside
+        data-testid="admin-sidebar-desktop"
+        className={`hidden lg:block shrink-0 self-stretch min-h-screen bg-[#0A1426] border-r border-[#16243E] transition-all duration-200 ${
+          sidebarCollapsed ? 'w-20' : 'w-[260px]'
+        }`}
+      >
+        <div
+          className={`sticky top-0 h-screen z-30 transition-all duration-200 ${
+            sidebarCollapsed ? 'w-20' : 'w-[260px]'
+          }`}
+        >
+          {renderSidebarContent(false)}
+        </div>
       </aside>
 
-      {/* Drawer Móvil */}
+      {/* Mobile/Tablet Touch Drawer */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menú lateral del Panel Ejecutivo"
+          className="fixed inset-0 z-50 lg:hidden flex"
+        >
           <div
-            className="fixed inset-0 bg-slate-900/60"
             onClick={() => setMobileMenuOpen(false)}
+            className="fixed inset-0 bg-[#0B1528]/60 backdrop-blur-[1px]"
+            aria-hidden="true"
           />
-          <div className="relative z-10 w-72 max-w-[85vw] h-full shadow-2xl">
-            {renderSidebarNav(() => setMobileMenuOpen(false))}
+          <div className="relative w-[260px] max-w-[85vw] h-full z-10">
+            {renderSidebarContent(true)}
           </div>
         </div>
       )}
 
       {/* Contenido Principal */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur-sm sm:px-6">
+        <header className="sticky top-0 z-30 h-16 flex items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-sm sm:px-6">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"

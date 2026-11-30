@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowRight,
+  BadgeCheck,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -10,14 +11,19 @@ import {
   Laptop,
   Mail,
   MessageSquare,
+  MonitorCheck,
   Pause,
   Play,
   Printer,
   ShieldCheck,
   Sparkles,
+  Star,
   Wifi,
+  Zap,
 } from 'lucide-react';
 import { useCurrency } from '../context/CurrencyContext';
+import { useLanguage } from '../context/LanguageContext';
+import { PUBLIC_COPY } from '../i18n/publicPortalTranslations';
 import type { IssueCategory } from '../types/support';
 import { AssistantOrbIcon } from './AssistantOrbIcon';
 import heroSpecialistMainImg from '../assets/images/hero_specialist_main.webp';
@@ -34,176 +40,44 @@ interface HeroSectionProps {
   }) => void;
 }
 
-interface HeroSlide {
-  id: string;
-  src: string;
-  alt: string;
-  objectPosition: string;
-  statusTitle: string;
-  statusSub: string;
-}
-
-const HERO_SLIDES: HeroSlide[] = [
+const SLIDE_ASSETS = [
   {
     id: 'warm-specialist',
     src: heroSpecialistMainImg,
-    alt: 'Especialista de soporte técnico remoto sonriendo con auriculares frente a monitores de diagnóstico IT',
     objectPosition: 'object-[60%_20%]',
-    statusTitle: 'IA primero · Especialista si hace falta',
-    statusSub: 'Contexto listo para especialista',
   },
   {
     id: 'dual-monitor-support',
     src: heroRemoteSupportImg,
-    alt: 'Especialista técnico atendiendo sesión remota auditada con consolas de soporte en doble monitor',
     objectPosition: 'object-center',
-    statusTitle: 'Conexión cifrada TLS 1.3 · Supervisada',
-    statusSub: 'Sesión remota revocable en 1 clic',
   },
   {
     id: 'windows-fix-live',
     src: heroWindowsFixImg,
-    alt: 'Ingeniera resolviendo un fallo de Windows y diagnóstico de red en estación moderna',
     objectPosition: 'object-center',
-    statusTitle: 'Diagnóstico en vivo · Windows y Red',
-    statusSub: 'Informe técnico IA al cierre',
   },
   {
     id: 'clean-workstation',
     src: heroCleanWorkstationImg,
-    alt: 'Estación de trabajo moderna Windows y macOS optimizada y limpia',
     objectPosition: 'object-center',
-    statusTitle: 'Optimización activa · Windows, Mac y Linux',
-    statusSub: 'Rendimiento, arranque y seguridad',
   },
-];
+] as const;
 
-interface DemoConversationScenario {
-  id: string;
-  shortLabel: string;
-  category: IssueCategory;
-  userMessage: string;
-  thinkingLabel: string;
-  assistantReply: string;
-  replies: [
-    { label: string; symptom: string; testId: string },
-    { label: string; symptom: string; testId: string }
-  ];
-}
+const SHORTCUT_ICONS: Record<string, typeof Laptop> = {
+  windows: Cpu,
+  m365: Laptop,
+  outlook: Mail,
+  onedrive: HardDrive,
+  teams: MessageSquare,
+  'wifi-printer': Wifi,
+};
 
-const DEMO_SCENARIOS: DemoConversationScenario[] = [
-  {
-    id: 'outlook',
-    shortLabel: 'Outlook',
-    category: 'Errores de Microsoft 365 y Outlook',
-    userMessage: 'Outlook no abre desde la actualización',
-    thinkingLabel: 'Revisando perfil y actualización...',
-    assistantReply:
-      'Vamos a revisarlo juntos. ¿Usas Outlook clásico o el nuevo Outlook?',
-    replies: [
-      {
-        label: 'Nuevo Outlook',
-        symptom: 'Outlook no abre desde la actualización. Uso el nuevo Outlook.',
-        testId: 'hero-chat-reply-new-outlook',
-      },
-      {
-        label: 'Outlook clásico',
-        symptom: 'Outlook no abre desde la actualización. Uso Outlook clásico.',
-        testId: 'hero-chat-reply-classic-outlook',
-      },
-    ],
-  },
-  {
-    id: 'windows-slow',
-    shortLabel: 'Windows',
-    category: 'Windows lento o bajo rendimiento',
-    userMessage: 'Mi PC con Windows tarda mucho en encender',
-    thinkingLabel: 'Evaluando arranque y procesos...',
-    assistantReply:
-      'Podemos aligerarlo hoy mismo. ¿El disco llega al 100% al iniciar?',
-    replies: [
-      {
-        label: 'Sí, se traba al inicio',
-        symptom:
-          'Mi PC con Windows tarda mucho en encender y el disco llega al 100% al iniciar.',
-        testId: 'hero-chat-reply-windows-boot',
-      },
-      {
-        label: 'Solo al abrir apps',
-        symptom:
-          'Mi PC con Windows se vuelve muy lento cuando abro varias aplicaciones.',
-        testId: 'hero-chat-reply-windows-apps',
-      },
-    ],
-  },
-  {
-    id: 'wifi-printer',
-    shortLabel: 'Red / Impresora',
-    category: 'Configuración de impresoras',
-    userMessage: 'Mi impresora Wi-Fi aparece sin conexión',
-    thinkingLabel: 'Verificando cola y conectividad...',
-    assistantReply:
-      'Revisemos la red en 2 pasos. ¿La impresora muestra su luz Wi-Fi fija?',
-    replies: [
-      {
-        label: 'Luz fija encendida',
-        symptom:
-          'Mi impresora Wi-Fi aparece sin conexión en Windows aunque tiene la luz Wi-Fi fija.',
-        testId: 'hero-chat-reply-printer-on',
-      },
-      {
-        label: 'Parpadea / sin red',
-        symptom:
-          'Mi impresora Wi-Fi parpadea y no se conecta a la red inalámbrica.',
-        testId: 'hero-chat-reply-printer-blink',
-      },
-    ],
-  },
-];
-
-const DAILY_APP_SHORTCUTS: Array<{
-  label: string;
-  category: IssueCategory;
-  symptom: string;
-  icon: typeof Laptop;
-}> = [
-  {
-    label: 'Windows',
-    category: 'Windows lento o bajo rendimiento',
-    symptom: 'Mi equipo con Windows va lento o presenta errores de rendimiento.',
-    icon: Cpu,
-  },
-  {
-    label: 'Microsoft 365',
-    category: 'Errores de Microsoft 365 y Outlook',
-    symptom: 'Tengo problemas con aplicaciones o activación de Microsoft 365.',
-    icon: Laptop,
-  },
-  {
-    label: 'Outlook',
-    category: 'Errores de Microsoft 365 y Outlook',
-    symptom: 'Outlook no abre o no sincroniza mis correos correctamente.',
-    icon: Mail,
-  },
-  {
-    label: 'OneDrive',
-    category: 'Recuperación de archivos',
-    symptom: 'OneDrive no sincroniza mis archivos o faltan documentos recientes.',
-    icon: HardDrive,
-  },
-  {
-    label: 'Teams',
-    category: 'Aplicaciones que no arrancan',
-    symptom: 'Microsoft Teams no inicia o falla al conectarse a reuniones.',
-    icon: MessageSquare,
-  },
-  {
-    label: 'Impresoras y Wi-Fi',
-    category: 'Problemas de Wi-Fi o red',
-    symptom: 'Mi conexión Wi-Fi o mi impresora de red no conecta en el equipo.',
-    icon: Wifi,
-  },
-];
+const TRUST_INDICATOR_ICONS: Record<string, typeof ShieldCheck> = {
+  'no-install': MonitorCheck,
+  immediate: Zap,
+  verified: BadgeCheck,
+  'pay-if-solved': ShieldCheck,
+};
 
 type SimStage = 'user' | 'typing' | 'reply' | 'actions';
 
@@ -213,7 +87,16 @@ export function HeroSection({
   onQuickStartSymptom,
 }: HeroSectionProps) {
   const { formatPrice } = useCurrency();
+  const { language } = useLanguage();
+  const t = PUBLIC_COPY[language].hero;
   const startingPrice = formatPrice(15);
+
+  const heroSlides = SLIDE_ASSETS.map((asset, index) => ({
+    ...asset,
+    ...t.slides[index],
+  }));
+  const demoScenarios = t.demoScenarios;
+
   // 4-Slide Photo Carousel State (auto-advancing with pause on hover)
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const [carouselPaused, setCarouselPaused] = useState(false);
@@ -295,7 +178,7 @@ export function HeroSection({
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (carouselPaused || prefersReduced) return;
     const timer = window.setInterval(() => {
-      setActiveSlideIndex((prev) => (prev + 1) % HERO_SLIDES.length);
+      setActiveSlideIndex((prev) => (prev + 1) % SLIDE_ASSETS.length);
     }, 5500);
     return () => window.clearInterval(timer);
   }, [carouselPaused]);
@@ -311,35 +194,34 @@ export function HeroSection({
     }
 
     if (simStage === 'user') {
-      const t = window.setTimeout(() => setSimStage('typing'), 750);
-      return () => window.clearTimeout(t);
+      const tmr = window.setTimeout(() => setSimStage('typing'), 750);
+      return () => window.clearTimeout(tmr);
     }
     if (simStage === 'typing') {
-      const t = window.setTimeout(() => setSimStage('reply'), 1250);
-      return () => window.clearTimeout(t);
+      const tmr = window.setTimeout(() => setSimStage('reply'), 1250);
+      return () => window.clearTimeout(tmr);
     }
     if (simStage === 'reply') {
-      const t = window.setTimeout(() => setSimStage('actions'), 380);
-      return () => window.clearTimeout(t);
+      const tmr = window.setTimeout(() => setSimStage('actions'), 380);
+      return () => window.clearTimeout(tmr);
     }
-    // Pause auto-cycling to the next scenario while the user is hovering or interacting
     if (demoPaused) return;
-    const t = window.setTimeout(() => {
-      setScenarioIndex((prev) => (prev + 1) % DEMO_SCENARIOS.length);
+    const tmr = window.setTimeout(() => {
+      setScenarioIndex((prev) => (prev + 1) % demoScenarios.length);
       setSimStage('user');
     }, 5800);
-    return () => window.clearTimeout(t);
-  }, [simStage, scenarioIndex, demoPaused]);
+    return () => window.clearTimeout(tmr);
+  }, [simStage, scenarioIndex, demoPaused, demoScenarios.length]);
 
-  const activeSlide = HERO_SLIDES[activeSlideIndex];
-  const activeScenario = DEMO_SCENARIOS[scenarioIndex];
+  const activeSlide = heroSlides[activeSlideIndex];
+  const activeScenario = demoScenarios[scenarioIndex];
 
   const handlePrevSlide = () => {
-    setActiveSlideIndex((prev) => (prev - 1 + HERO_SLIDES.length) % HERO_SLIDES.length);
+    setActiveSlideIndex((prev) => (prev - 1 + heroSlides.length) % heroSlides.length);
   };
 
   const handleNextSlide = () => {
-    setActiveSlideIndex((prev) => (prev + 1) % HERO_SLIDES.length);
+    setActiveSlideIndex((prev) => (prev + 1) % heroSlides.length);
   };
 
   const handleSelectScenario = (index: number) => {
@@ -377,31 +259,29 @@ export function HeroSection({
       aria-labelledby="hero-heading"
       className="relative overflow-x-clip bg-gradient-to-b from-[#F4F7FB] via-white to-[#F8FAFC] border-b border-slate-200/80"
     >
-      <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-10 sm:pt-14 sm:pb-12 lg:pt-16 lg:pb-14">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
+      <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-2.5 pb-4 sm:pt-14 sm:pb-12 lg:pt-16 lg:pb-14">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 md:gap-8 lg:gap-12 items-start">
           {/* Left Column: Title, Subtitle & Floating Assistant Card */}
-          <div className="lg:col-span-5 space-y-6">
-            <p className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#2563EB] animate-fade-up">
+          <div className="lg:col-span-5 space-y-2 md:space-y-5">
+            <p className="inline-flex items-center gap-2 text-[11px] md:text-xs font-semibold uppercase tracking-wider text-[#2563EB] animate-fade-up">
               <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Soporte remoto con IA + Especialistas</span>
+              <span>{t.eyebrow}</span>
             </p>
 
             <h1
               id="hero-heading"
-              className="text-4xl sm:text-5xl lg:text-[52px] font-bold tracking-tight text-[#0B192C] leading-[1.08] animate-fade-up stagger-1"
+              className="text-[28px] sm:text-5xl lg:text-[52px] font-bold tracking-tight text-[#0B192C] leading-[1.08] animate-fade-up stagger-1"
             >
-              <span className="block">Tu problema IT,</span>
-              <span className="block text-[#2563EB]">un paso más cerca</span>
-              <span className="block">de resolverse.</span>
+              <span className="block">{t.titleLine1}</span>
+              <span className="block text-[#2563EB]">{t.titleLine2}</span>
+              <span className="block">{t.titleLine3}</span>
             </h1>
 
-            <p className="text-base sm:text-lg text-slate-600 max-w-xl leading-relaxed animate-fade-up stagger-2">
-              Cuéntanos qué ocurre. Nuestro asistente IA te guía gratis con pasos
-              seguros; si necesitas conexión remota, un especialista certificado lo
-              resuelve contigo.
+            <p className="text-sm sm:text-lg text-slate-600 max-w-xl leading-relaxed animate-fade-up stagger-2 text-justify sm:text-left hyphens-auto break-words">
+              {t.subtitle}
             </p>
 
-            {/* Interactive Live Conversation Demo Card (dev only; production renders real service summary until Fase 1 Hero update) */}
+            {/* Interactive Live Conversation Demo Card (dev only; production renders real service summary) */}
             {import.meta.env.PROD ? (
               <div className="hidden md:flex flex-col justify-between gap-4 rounded-2xl bg-white border border-slate-200/90 shadow-lg shadow-slate-900/5 p-5 animate-fade-up stagger-3">
                 <div className="space-y-2.5">
@@ -409,26 +289,23 @@ export function HeroSection({
                     <AssistantOrbIcon size="sm" state="ready" showOnlineBadge />
                     <div>
                       <p className="text-xs font-bold text-[#0B192C] leading-tight">
-                        Asistente Remote 365
+                        {t.assistantName}
                       </p>
                       <p className="text-[11px] font-medium text-emerald-700 leading-tight mt-0.5">
-                        Pre-diagnóstico guiado sin costo
+                        {t.prodCardSub}
                       </p>
                     </div>
                   </div>
                   <ul className="space-y-2 pt-2 border-t border-slate-100 text-xs text-slate-700">
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0 mt-0.5" aria-hidden="true" />
-                      <span>Pasos seguros de autoayuda antes de abrir un ticket.</span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0 mt-0.5" aria-hidden="true" />
-                      <span>Pre-autorización en garantía: solo se captura al confirmar solución.</span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0 mt-0.5" aria-hidden="true" />
-                      <span>Conexión remota temporal supervisada sin compartir contraseñas.</span>
-                    </li>
+                    {t.prodBullets.map((bullet) => (
+                      <li key={bullet} className="flex items-start gap-2">
+                        <CheckCircle2
+                          className="w-4 h-4 text-[#10B981] shrink-0 mt-0.5"
+                          aria-hidden="true"
+                        />
+                        <span>{bullet}</span>
+                      </li>
+                    ))}
                   </ul>
                 </div>
                 <button
@@ -436,7 +313,7 @@ export function HeroSection({
                   onClick={onStartDiagnostic}
                   className="cta-arrow-shift w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] hover:bg-blue-50/70 border border-slate-200 hover:border-[#2563EB] text-xs font-semibold text-[#0B192C] hover:text-[#1D4ED8] transition-all duration-150 flex items-center justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
                 >
-                  <span>Describir mi problema ahora</span>
+                  <span>{t.prodCta}</span>
                   <ArrowRight className="w-3.5 h-3.5 text-[#2563EB] shrink-0 cta-arrow-icon" aria-hidden="true" />
                 </button>
               </div>
@@ -478,19 +355,19 @@ export function HeroSection({
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <p className="text-xs font-bold text-[#0B192C] leading-tight truncate">
-                            Asistente Remote 365
+                            {t.assistantName}
                           </p>
                           <span
                             data-testid="hero-demo-badge"
                             className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] font-bold uppercase tracking-wider shrink-0"
                           >
-                            DEMO
+                            {t.demoBadge}
                           </span>
                         </div>
                         <p className="text-[11px] font-medium text-emerald-700 leading-tight mt-0.5 truncate">
                           {simStage === 'typing'
                             ? activeScenario.thinkingLabel
-                            : 'Vista previa interactiva'}
+                            : t.demoPreviewLabel}
                         </p>
                       </div>
                     </div>
@@ -498,16 +375,16 @@ export function HeroSection({
                     {/* Interactive Scenario Switcher Dots */}
                     <div
                       role="tablist"
-                      aria-label="Escenarios de simulación de chat"
+                      aria-label={t.demoTabsAria}
                       className="flex items-center gap-0.5 shrink-0"
                     >
-                      {DEMO_SCENARIOS.map((sc, idx) => (
+                      {demoScenarios.map((sc, idx) => (
                         <button
                           key={sc.id}
                           type="button"
                           role="tab"
                           aria-selected={idx === scenarioIndex}
-                          aria-label={`Simular escenario ${sc.shortLabel}`}
+                          aria-label={`${t.demoSimulatePrefix} ${sc.shortLabel}`}
                           title={sc.shortLabel}
                           onClick={() => handleSelectScenario(idx)}
                           className="inline-flex items-center justify-center min-w-6 min-h-6 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
@@ -524,107 +401,103 @@ export function HeroSection({
                     </div>
                   </div>
 
-                {/* Live Animated Conversation Simulation Body */}
-                <div
-                  key={activeScenario.id}
-                  className="space-y-2.5 flex-1 flex flex-col justify-center py-1"
-                >
-                  {/* Step 1: Client Message Bubble */}
-                  <div className="flex justify-end animate-chat-pop">
-                    <div className="max-w-[92%] rounded-2xl rounded-tr-sm bg-[#2563EB] text-white px-3 py-2 text-xs leading-relaxed shadow-xs">
-                      {activeScenario.userMessage}
-                    </div>
-                  </div>
-
-                  {/* Step 2: Typing / Thinking Indicator */}
-                  {simStage === 'typing' && (
-                    <div
-                      data-testid="hero-demo-typing"
-                      className="flex justify-start animate-chat-pop"
-                    >
-                      <div className="rounded-2xl rounded-tl-sm bg-[#F1F5F9] border border-slate-200/70 px-3.5 py-2.5 inline-flex items-center gap-1.5">
-                        <span
-                          className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-typing-dot"
-                          style={{ animationDelay: '0ms' }}
-                        />
-                        <span
-                          className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-typing-dot"
-                          style={{ animationDelay: '160ms' }}
-                        />
-                        <span
-                          className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-typing-dot"
-                          style={{ animationDelay: '320ms' }}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Step 3: Assistant Guided Reply Bubble */}
-                  {(simStage === 'reply' || simStage === 'actions') && (
-                    <div className="flex justify-start animate-chat-pop">
-                      <div className="max-w-[96%] rounded-2xl rounded-tl-sm bg-[#F1F5F9] text-[#0B192C] px-3 py-2 text-xs leading-relaxed border border-slate-200/60">
-                        {activeScenario.assistantReply}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Step 4: Clickable 1-Click Quick-Reply Buttons */}
-                <div
-                  className={`pt-1 space-y-1.5 transition-all duration-300 ${
-                    simStage === 'actions'
-                      ? 'opacity-100 translate-y-0'
-                      : 'opacity-40 translate-y-1'
-                  }`}
-                >
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {activeScenario.replies.map((reply) => (
-                      <button
-                        key={reply.label}
-                        type="button"
-                        data-testid={reply.testId}
-                        onClick={() =>
-                          triggerSymptom(reply.symptom, activeScenario.category)
-                        }
-                        className="px-2.5 py-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 hover:border-[#2563EB] active:scale-[0.98] text-[11px] font-semibold text-[#0B192C] hover:text-[#1D4ED8] transition-all duration-150 text-center truncate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
-                      >
-                        {reply.label}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="hero-chat-reply-custom"
-                    onClick={onStartDiagnostic}
-                    className="cta-arrow-shift w-full px-3 py-2 rounded-xl bg-slate-50 hover:bg-blue-50/70 border border-dashed border-slate-300 hover:border-[#2563EB] active:scale-[0.98] text-[11px] font-medium text-slate-600 hover:text-[#1D4ED8] transition-all duration-150 flex items-center justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                  {/* Live Animated Conversation Simulation Body */}
+                  <div
+                    key={`${language}-${activeScenario.id}`}
+                    className="space-y-2.5 flex-1 flex flex-col justify-center py-1"
                   >
-                    <span>Escribir mi problema...</span>
-                    <ArrowRight
-                      className="w-3.5 h-3.5 text-[#2563EB] shrink-0 cta-arrow-icon"
-                      aria-hidden="true"
-                    />
-                  </button>
-                </div>
+                    <div className="flex justify-end animate-chat-pop">
+                      <div className="max-w-[92%] rounded-2xl rounded-tr-sm bg-[#2563EB] text-white px-3 py-2 text-xs leading-relaxed shadow-xs">
+                        {activeScenario.userMessage}
+                      </div>
+                    </div>
+
+                    {simStage === 'typing' && (
+                      <div
+                        data-testid="hero-demo-typing"
+                        className="flex justify-start animate-chat-pop"
+                      >
+                        <div className="rounded-2xl rounded-tl-sm bg-[#F1F5F9] border border-slate-200/70 px-3.5 py-2.5 inline-flex items-center gap-1.5">
+                          <span
+                            className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-typing-dot"
+                            style={{ animationDelay: '0ms' }}
+                          />
+                          <span
+                            className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-typing-dot"
+                            style={{ animationDelay: '160ms' }}
+                          />
+                          <span
+                            className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-typing-dot"
+                            style={{ animationDelay: '320ms' }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {(simStage === 'reply' || simStage === 'actions') && (
+                      <div className="flex justify-start animate-chat-pop">
+                        <div className="max-w-[96%] rounded-2xl rounded-tl-sm bg-[#F1F5F9] text-[#0B192C] px-3 py-2 text-xs leading-relaxed border border-slate-200/60">
+                          {activeScenario.assistantReply}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Step 4: Clickable 1-Click Quick-Reply Buttons */}
+                  <div
+                    className={`pt-1 space-y-1.5 transition-all duration-300 ${
+                      simStage === 'actions'
+                        ? 'opacity-100 translate-y-0'
+                        : 'opacity-40 translate-y-1'
+                    }`}
+                  >
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {activeScenario.replies.map((reply) => (
+                        <button
+                          key={reply.testId}
+                          type="button"
+                          data-testid={reply.testId}
+                          onClick={() =>
+                            triggerSymptom(reply.symptom, activeScenario.category)
+                          }
+                          className="px-2.5 py-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 hover:border-[#2563EB] active:scale-[0.98] text-[11px] font-semibold text-[#0B192C] hover:text-[#1D4ED8] transition-all duration-150 text-center truncate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                        >
+                          {reply.label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="hero-chat-reply-custom"
+                      onClick={onStartDiagnostic}
+                      className="cta-arrow-shift w-full px-3 py-2 rounded-xl bg-slate-50 hover:bg-blue-50/70 border border-dashed border-slate-300 hover:border-[#2563EB] active:scale-[0.98] text-[11px] font-medium text-slate-600 hover:text-[#1D4ED8] transition-all duration-150 flex items-center justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                    >
+                      <span>{t.demoWriteOwn}</span>
+                      <ArrowRight
+                        className="w-3.5 h-3.5 text-[#2563EB] shrink-0 cta-arrow-icon"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Right Column: 4-Slide Photo Carousel (Completely free and unobstructed) */}
+          {/* Right Column: 4-Slide Photo Carousel */}
           <div className="lg:col-span-7 relative animate-fade-up stagger-2">
             <div
               className="relative"
               onMouseEnter={() => setCarouselPaused(true)}
               onMouseLeave={() => setCarouselPaused(false)}
             >
-              {/* 4-Slide Interactive Carousel Frame */}
               <div
                 data-testid="hero-carousel"
                 aria-roledescription="carousel"
-                aria-label="Escenas reales de soporte técnico remoto"
-                className="relative rounded-3xl overflow-hidden shadow-2xl shadow-slate-900/10 border border-slate-200/80 bg-slate-100 aspect-[4/3]"
+                aria-label={t.carouselAria}
+                className="relative rounded-2xl md:rounded-3xl overflow-hidden shadow-lg md:shadow-2xl shadow-slate-900/10 border border-slate-200/90 bg-slate-100 aspect-[16/10] sm:aspect-[4/3]"
               >
-                {HERO_SLIDES.map((slide, index) => {
+                {heroSlides.map((slide, index) => {
                   const isActive = index === activeSlideIndex;
                   return (
                     <img
@@ -647,7 +520,6 @@ export function HeroSection({
                   );
                 })}
 
-                {/* Soft bottom scrim for crisp badge legibility across all 4 photos */}
                 <div
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-x-0 bottom-0 h-32 z-[2] bg-gradient-to-t from-slate-950/45 via-slate-900/10 to-transparent"
@@ -659,7 +531,7 @@ export function HeroSection({
                     type="button"
                     data-testid="hero-carousel-prev"
                     onClick={handlePrevSlide}
-                    aria-label="Imagen anterior del carrusel"
+                    aria-label={t.carouselPrevAria}
                     className="w-8 h-8 rounded-full bg-slate-950/55 hover:bg-slate-950/80 backdrop-blur-md text-white border border-white/20 flex items-center justify-center transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
                   >
                     <ChevronLeft className="w-4 h-4" aria-hidden="true" />
@@ -668,7 +540,7 @@ export function HeroSection({
                     type="button"
                     data-testid="hero-carousel-next"
                     onClick={handleNextSlide}
-                    aria-label="Siguiente imagen del carrusel"
+                    aria-label={t.carouselNextAria}
                     className="w-8 h-8 rounded-full bg-slate-950/55 hover:bg-slate-950/80 backdrop-blur-md text-white border border-white/20 flex items-center justify-center transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
                   >
                     <ChevronRight className="w-4 h-4" aria-hidden="true" />
@@ -676,11 +548,11 @@ export function HeroSection({
                 </div>
 
                 {/* Bottom-Left Trust Mini-Card synced with active slide */}
-                <div className="hidden sm:flex items-center gap-2.5 absolute bottom-4 left-4 z-[4] max-w-[295px] rounded-2xl bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg shadow-slate-900/10 px-3.5 py-2.5">
+                <div className="hidden sm:flex items-center gap-2.5 absolute bottom-4 left-4 z-[4] max-w-[310px] rounded-2xl bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg shadow-slate-900/10 px-3.5 py-2.5">
                   <span className="w-8 h-8 rounded-xl bg-blue-50 border border-blue-100 text-[#2563EB] flex items-center justify-center shrink-0">
                     <ShieldCheck className="w-4 h-4" aria-hidden="true" />
                   </span>
-                  <div key={activeSlide.id} className="min-w-0 animate-chat-pop">
+                  <div key={`${language}-${activeSlide.id}`} className="min-w-0 animate-chat-pop">
                     <p className="text-[11px] font-bold text-[#0B192C] leading-tight">
                       {activeSlide.statusTitle}
                     </p>
@@ -694,12 +566,12 @@ export function HeroSection({
                 {/* Carousel Progress Capsule Dots */}
                 <div
                   role="tablist"
-                  aria-label="Seleccionar escena del carrusel"
-                  className="absolute bottom-3.5 right-3.5 z-[4] flex items-center gap-1 rounded-full bg-slate-950/65 backdrop-blur-md border border-white/20 px-2 py-1"
+                  aria-label={t.carouselDotsAria}
+                  className="absolute bottom-3.5 right-3.5 z-[4] flex items-center gap-1 rounded-full bg-slate-950/65 backdrop-blur-md border border-white/20 px-2 py-1 scale-[0.8] sm:scale-100 origin-bottom-right"
                 >
                   <button
                     type="button"
-                    aria-label={carouselPaused ? 'Reanudar carrusel' : 'Pausar carrusel'}
+                    aria-label={carouselPaused ? t.carouselResumeAria : t.carouselPauseAria}
                     onClick={() => setCarouselPaused((prev) => !prev)}
                     className="inline-flex items-center justify-center w-7 h-7 rounded-full text-white/90 hover:text-white hover:bg-white/15 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
                   >
@@ -709,7 +581,7 @@ export function HeroSection({
                       <Pause className="w-3.5 h-3.5" aria-hidden="true" />
                     )}
                   </button>
-                  {HERO_SLIDES.map((slide, idx) => {
+                  {heroSlides.map((slide, idx) => {
                     const isCurrent = idx === activeSlideIndex;
                     return (
                       <button
@@ -717,14 +589,14 @@ export function HeroSection({
                         type="button"
                         role="tab"
                         aria-selected={isCurrent}
-                        aria-label={`Ver escena ${idx + 1} de ${HERO_SLIDES.length}`}
+                        aria-label={t.carouselSceneAria(idx + 1, heroSlides.length)}
                         onClick={() => setActiveSlideIndex(idx)}
                         className="inline-flex items-center justify-center min-w-7 min-h-7 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
                       >
                         <span
                           className={`block h-1.5 rounded-full transition-all duration-300 ${
                             isCurrent
-                              ? 'w-5 bg-[#10B981]'
+                              ? 'w-5 bg-[#2563EB] md:bg-[#10B981]'
                               : 'w-1.5 bg-white/60 hover:bg-white/90'
                           }`}
                         />
@@ -736,15 +608,15 @@ export function HeroSection({
             </div>
 
             {/* Primary & Secondary CTAs + Micro-guarantees directly below the carousel */}
-            <div className="mt-6 space-y-3.5 animate-fade-up stagger-3">
-              <div className="flex flex-wrap items-center gap-3">
+            <div className="mt-3 md:mt-6 space-y-2.5 md:space-y-3.5 animate-fade-up stagger-3">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 md:gap-3">
                 <button
                   type="button"
                   data-testid="hero-start-diagnostic"
                   onClick={onStartDiagnostic}
-                  className="cta-arrow-shift inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white px-6 py-3.5 rounded-xl text-sm sm:text-base font-semibold shadow-lg shadow-blue-600/20 hover:shadow-xl hover:shadow-blue-600/25 hover:-translate-y-0.5 active:scale-[0.98] transition-all duration-150 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#2563EB]"
+                  className="cta-arrow-shift w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white px-5 py-2.5 md:px-6 md:py-3.5 rounded-xl text-sm sm:text-base font-semibold shadow-md shadow-blue-600/20 hover:shadow-xl hover:shadow-blue-600/25 hover:-translate-y-0.5 active:scale-[0.98] transition-all duration-150 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#2563EB]"
                 >
-                  <span>Iniciar diagnóstico</span>
+                  <span>{t.ctaPrimary}</span>
                   <ArrowRight
                     className="w-4 h-4 shrink-0 cta-arrow-icon"
                     aria-hidden="true"
@@ -754,9 +626,9 @@ export function HeroSection({
                 <button
                   type="button"
                   onClick={handleScrollHowItWorks}
-                  className="group inline-flex items-center justify-center gap-2 bg-white hover:bg-slate-50 text-[#0B192C] border border-slate-200 hover:border-slate-300 px-5 py-3.5 rounded-xl text-sm sm:text-base font-semibold shadow-xs hover:-translate-y-0.5 active:scale-[0.98] transition-all duration-150 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-slate-400"
+                  className="group w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 bg-white hover:bg-slate-50 text-[#0B192C] border border-slate-300 md:border-slate-200 hover:border-slate-300 px-5 py-2.5 md:py-3.5 rounded-xl text-sm sm:text-base font-semibold shadow-xs hover:-translate-y-0.5 active:scale-[0.98] transition-all duration-150 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-slate-400"
                 >
-                  <span>Así funciona</span>
+                  <span>{t.ctaSecondary}</span>
                   <ArrowDown
                     className="w-4 h-4 text-slate-500 shrink-0 transition-transform duration-150 group-hover:translate-y-0.5"
                     aria-hidden="true"
@@ -764,42 +636,92 @@ export function HeroSection({
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs font-medium text-slate-700">
-                <span className="inline-flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981] shrink-0" aria-hidden="true" />
-                  <span>Tú decides cada paso</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981] shrink-0" aria-hidden="true" />
-                  <span>Sin contraseñas por chat</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981] shrink-0" aria-hidden="true" />
-                  <span className="tabular-nums">Desde {startingPrice.compact}</span>
+              {/* Mobile (<768px): Compact Rating Strip + 2x2 Trust Indicators Grid */}
+              <div
+                data-testid="hero-mobile-trust-block"
+                className="md:hidden mt-2.5 rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden"
+              >
+                {/* Integrated Rating / Social Proof Bar */}
+                <div
+                  aria-label={t.mobileRatingAria}
+                  className="px-3 py-2 bg-gradient-to-r from-blue-50/80 via-[#F8FAFC] to-emerald-50/70 border-b border-slate-200/80 flex items-center justify-between gap-2"
+                >
+                  <div className="inline-flex items-center gap-1.5 shrink-0">
+                    <span className="inline-flex items-center gap-0.5 text-amber-500" aria-hidden="true">
+                      <Star className="w-3 h-3 fill-amber-500" />
+                      <Star className="w-3 h-3 fill-amber-500" />
+                      <Star className="w-3 h-3 fill-amber-500" />
+                      <Star className="w-3 h-3 fill-amber-500" />
+                      <Star className="w-3 h-3 fill-amber-500" />
+                    </span>
+                    <span className="font-mono tabular-nums text-xs font-bold text-[#0B1528]">
+                      {t.mobileRatingScore}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-semibold text-slate-700 truncate">
+                    {t.mobileRatingSummary}
+                  </span>
+                </div>
+
+                {/* 4 Trust Indicators in Compact 2x2 Grid */}
+                <ul className="grid grid-cols-2 gap-2 p-2.5 bg-white">
+                  {t.trustIndicators.map((item, idx) => {
+                    const TrustIcon = TRUST_INDICATOR_ICONS[item.id] ?? ShieldCheck;
+                    const itemAccent =
+                      idx === 0
+                        ? 'bg-blue-50/70 border-blue-200/70 text-[#2563EB]'
+                        : idx === 1
+                        ? 'bg-amber-50/70 border-amber-200/70 text-amber-700'
+                        : idx === 2
+                        ? 'bg-indigo-50/70 border-indigo-200/70 text-indigo-700'
+                        : 'bg-emerald-50/70 border-emerald-200/70 text-emerald-700';
+                    return (
+                      <li
+                        key={item.id}
+                        className="px-2 py-2 rounded-xl border border-slate-200/80 bg-[#F8FAFC]/70 flex items-center gap-2 min-w-0"
+                      >
+                        <span
+                          className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 ${itemAccent}`}
+                        >
+                          <TrustIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                        </span>
+                        <span className="text-[11px] font-semibold text-[#0B1528] leading-tight">
+                          {item.label}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+
+              {/* Desktop (>=768px): Unchanged Social Proof Strip */}
+              <div className="hidden md:flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center justify-center gap-2 bg-white/95 border border-slate-200/90 shadow-md rounded-xl px-3.5 py-2 text-xs font-semibold text-[#0B1528]">
+                  <span>{t.socialProofStrip}</span>
                 </span>
               </div>
             </div>
 
             {/* Bottom Strip: Daily Application Shortcuts Bar */}
-            <div className="mt-6 pt-5 border-t border-slate-200/80 flex flex-col items-start gap-3.5 animate-fade-up stagger-4 w-full">
+            <div className="mt-3 md:mt-6 pt-2.5 md:pt-5 border-t border-slate-200/80 flex flex-col items-start gap-2 md:gap-3.5 animate-fade-up stagger-4 w-full">
               <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 whitespace-nowrap">
                 <Printer className="w-3.5 h-3.5 text-slate-400 hidden sm:block" aria-hidden="true" />
-                <span>Ayuda para tu día a día</span>
+                <span>{t.dailyHelpTitle}</span>
               </div>
 
               <div
                 role="group"
-                aria-label="Accesos directos por aplicación"
+                aria-label={t.dailyHelpAria}
                 className="w-full flex flex-nowrap items-center gap-1.5 overflow-x-auto scrollbar-transparent pb-0.5"
               >
-                {DAILY_APP_SHORTCUTS.map((item) => {
-                  const Icon = item.icon;
+                {t.dailyShortcuts.map((item) => {
+                  const Icon = SHORTCUT_ICONS[item.key] ?? Laptop;
                   return (
                     <button
-                      key={item.label}
+                      key={item.key}
                       type="button"
                       onClick={() => triggerSymptom(item.symptom, item.category)}
-                      className="inline-flex items-center gap-1.5 bg-white hover:bg-blue-50/80 border border-slate-200/90 hover:border-[#2563EB] active:scale-[0.98] text-slate-700 hover:text-[#1D4ED8] hover:-translate-y-0.5 px-2.5 py-2 rounded-xl text-[11px] xl:text-xs font-medium shadow-xs transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                      className="inline-flex items-center gap-1.5 bg-white hover:bg-blue-50/80 border border-slate-300/85 md:border-slate-200/90 hover:border-[#2563EB] active:scale-[0.98] text-slate-700 hover:text-[#1D4ED8] hover:-translate-y-0.5 px-2.5 py-1.5 md:py-2 rounded-xl text-[11px] xl:text-xs font-medium shadow-xs transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
                     >
                       <Icon className="w-3.5 h-3.5 text-[#2563EB] shrink-0" aria-hidden="true" />
                       <span>{item.label}</span>

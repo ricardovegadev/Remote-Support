@@ -23,6 +23,7 @@ import type {
   TechnicianSpecialty,
   TicketPriority,
   TicketStatus,
+  UnassignedPoolTicket,
   ValidationResult,
   WizardDraft,
 } from '../types/support';
@@ -32,8 +33,9 @@ import {
   getConfiguredCommissionTier,
   getConfiguredTierPriceUsd,
 } from '../config/businessConfig';
+import { PRICING_CONFIG } from '../config/pricing';
 
-export const FIXED_SERVICE_PRICE_USD = 15;
+export const FIXED_SERVICE_PRICE_USD = PRICING_CONFIG.baseTicketUsd;
 export const LEGAL_TERMS_VERSION = 'v1.0-2026';
 export const NDA_CLIENT_VERSION = 'NDA-CLIENT-v1.0-2026';
 export const NDA_TECH_VERSION = 'NDA-TECH-v1.0-2026';
@@ -41,9 +43,12 @@ export const ADULT_RESTRICTION_ERROR =
   'Remote Support 365 está disponible únicamente para personas mayores de 18 años.';
 
 export const SERVICE_TIER_PRICES: Record<ServiceTier, number> = {
-  'Express $15': getActiveBusinessConfig().serviceTiers[0]?.priceUsd ?? 15,
-  'Optimización $29': getActiveBusinessConfig().serviceTiers[1]?.priceUsd ?? 29,
-  'Avanzado $39': getActiveBusinessConfig().serviceTiers[2]?.priceUsd ?? 39,
+  session_30: getActiveBusinessConfig().serviceTiers[0]?.priceUsd ?? PRICING_CONFIG.plans.session_30.priceUsd,
+  session_50: getActiveBusinessConfig().serviceTiers[1]?.priceUsd ?? PRICING_CONFIG.plans.session_50.priceUsd,
+  session_60: getActiveBusinessConfig().serviceTiers[2]?.priceUsd ?? PRICING_CONFIG.plans.session_60.priceUsd,
+  'Express $15': 15,
+  'Optimización $29': 29,
+  'Avanzado $39': 39,
   'Pyme Esencial $39/mes': getActiveBusinessConfig().pymePlans[0]?.priceUsd ?? 39,
   'Pyme Corporativo $79/mes': getActiveBusinessConfig().pymePlans[1]?.priceUsd ?? 79,
 };
@@ -61,7 +66,7 @@ export const CATEGORY_OPTIONS: CategoryOption[] = [
     summary:
       'Dejamos tu equipo rápido y fluido al encender, sin trabas ni programas que frenan tu trabajo.',
     typicalResolutionTime: '25–35 min',
-    suggestedTier: 'Optimización $29',
+    suggestedTier: 'session_50',
     examples: ['Tarda en encender', 'Se congela al abrir apps', 'Ventilador al máximo'],
   },
   {
@@ -70,7 +75,7 @@ export const CATEGORY_OPTIONS: CategoryOption[] = [
     summary:
       'Hacemos que tus programas vuelvan a abrir normalmente sin cierres inesperados ni mensajes de error.',
     typicalResolutionTime: '15–25 min',
-    suggestedTier: 'Express $15',
+    suggestedTier: 'session_30',
     examples: ['Programa no abre', 'Se cierra solo', 'Error al instalar'],
   },
   {
@@ -79,7 +84,7 @@ export const CATEGORY_OPTIONS: CategoryOption[] = [
     summary:
       'Identificamos la causa de los reinicios repentinos o pantallas azules y devolvemos estabilidad a tu equipo.',
     typicalResolutionTime: '30–45 min',
-    suggestedTier: 'Avanzado $39',
+    suggestedTier: 'session_60',
     examples: ['Pantalla azul repentina', 'Se reinicia solo', 'Se apaga trabajando'],
   },
   {
@@ -88,7 +93,7 @@ export const CATEGORY_OPTIONS: CategoryOption[] = [
     summary:
       'Recuperamos tu conexión estable a internet y red local sin cortes durante videollamadas o trabajo.',
     typicalResolutionTime: '15–25 min',
-    suggestedTier: 'Express $15',
+    suggestedTier: 'session_30',
     examples: ['Sin acceso a internet', 'Wi-Fi se desconecta', 'Red lenta en tu PC'],
   },
   {
@@ -97,7 +102,7 @@ export const CATEGORY_OPTIONS: CategoryOption[] = [
     summary:
       'Dejamos Outlook, Word, Excel y OneDrive funcionando al día sin perder tus correos ni archivos.',
     typicalResolutionTime: '20–30 min',
-    suggestedTier: 'Express $15',
+    suggestedTier: 'session_30',
     examples: ['Outlook no abre', 'Pide contraseña sin parar', 'Activar Microsoft 365'],
   },
   {
@@ -106,7 +111,7 @@ export const CATEGORY_OPTIONS: CategoryOption[] = [
     summary:
       'Dejamos tu impresora conectada por Wi-Fi o cable e imprimiendo tus documentos al instante.',
     typicalResolutionTime: '15–25 min',
-    suggestedTier: 'Express $15',
+    suggestedTier: 'session_30',
     examples: ['Aparece sin conexión', 'Documentos atascados', 'Instalar en PC nueva'],
   },
   {
@@ -115,7 +120,7 @@ export const CATEGORY_OPTIONS: CategoryOption[] = [
     summary:
       'Limpiamos anuncios invasivos, ventanas sospechosas y virus protegiendo tus archivos personales.',
     typicalResolutionTime: '25–40 min',
-    suggestedTier: 'Optimización $29',
+    suggestedTier: 'session_50',
     examples: ['Ventanas emergentes', 'Navegador con publicidad', 'Sospecha de virus'],
   },
   {
@@ -124,7 +129,7 @@ export const CATEGORY_OPTIONS: CategoryOption[] = [
     summary:
       'Te ayudamos a rescatar documentos, fotos o carpetas borradas por error y respaldarlas de forma segura.',
     typicalResolutionTime: '35–50 min',
-    suggestedTier: 'Avanzado $39',
+    suggestedTier: 'session_60',
     examples: ['Archivos borrados', 'USB o disco no abre', 'Respaldo seguro'],
   },
   {
@@ -133,7 +138,7 @@ export const CATEGORY_OPTIONS: CategoryOption[] = [
     summary:
       'Desbloqueamos actualizaciones atascadas o que fallan al reiniciar para que tu PC vuelva a operar normal.',
     typicalResolutionTime: '25–40 min',
-    suggestedTier: 'Optimización $29',
+    suggestedTier: 'session_50',
     examples: ['Atascado actualizando', 'Falla al reiniciar', 'Error tras actualizar'],
   },
   {
@@ -142,31 +147,31 @@ export const CATEGORY_OPTIONS: CategoryOption[] = [
     summary:
       'Configuramos tu acceso seguro a la oficina o teletrabajo para que te conectes sin bloqueos.',
     typicalResolutionTime: '25–40 min',
-    suggestedTier: 'Avanzado $39',
+    suggestedTier: 'session_60',
     examples: ['VPN no conecta', 'Acceso al trabajo', 'Escritorio remoto'],
   },
 ];
 
 export const CATEGORY_SUGGESTED_TIER_MAP: Record<IssueCategory, ServiceTier> = {
-  'Windows lento o bajo rendimiento': 'Optimización $29',
-  'Aplicaciones que no arrancan': 'Express $15',
-  'Pantallazos azules (BSOD)': 'Avanzado $39',
-  'Problemas de Wi-Fi o red': 'Express $15',
-  'Errores de Microsoft 365 y Outlook': 'Express $15',
-  'Configuración de impresoras': 'Express $15',
-  'Eliminación de malware y virus': 'Optimización $29',
-  'Recuperación de archivos': 'Avanzado $39',
-  'Actualizaciones de Windows': 'Optimización $29',
-  'VPN y acceso remoto': 'Avanzado $39',
-  Impresoras: 'Express $15',
-  'Correo/Office': 'Express $15',
-  'Sistema Operativo/Lentitud': 'Optimización $29',
-  'Redes/Wi-Fi': 'Express $15',
-  Otro: 'Express $15',
+  'Windows lento o bajo rendimiento': 'session_50',
+  'Aplicaciones que no arrancan': 'session_30',
+  'Pantallazos azules (BSOD)': 'session_60',
+  'Problemas de Wi-Fi o red': 'session_30',
+  'Errores de Microsoft 365 y Outlook': 'session_30',
+  'Configuración de impresoras': 'session_30',
+  'Eliminación de malware y virus': 'session_50',
+  'Recuperación de archivos': 'session_60',
+  'Actualizaciones de Windows': 'session_50',
+  'VPN y acceso remoto': 'session_60',
+  Impresoras: 'session_30',
+  'Correo/Office': 'session_30',
+  'Sistema Operativo/Lentitud': 'session_50',
+  'Redes/Wi-Fi': 'session_30',
+  Otro: 'session_30',
 };
 
 export function getSuggestedTierForCategory(category: IssueCategory): ServiceTier {
-  return CATEGORY_SUGGESTED_TIER_MAP[category] ?? 'Express $15';
+  return CATEGORY_SUGGESTED_TIER_MAP[category] ?? 'session_30';
 }
 
 export function getOsCompatibleCategory(
@@ -352,7 +357,7 @@ export const INITIAL_WIZARD_DRAFT: WizardDraft = {
   step: 1,
   category: null,
   operatingSystem: null,
-  serviceTier: 'Express $15',
+  serviceTier: 'session_30',
   billingMode: 'one_time',
   description: '',
   clientName: '',
@@ -407,6 +412,7 @@ export function getInitials(name: string | null | undefined): string {
 export function deriveTicketPriority(ticket: SupportTicket): TicketPriority {
   if (ticket.priority) return ticket.priority;
   if (
+    ticket.service_tier === 'session_60' ||
     ticket.service_tier === 'Avanzado $39' ||
     ticket.service_tier === 'Pyme Corporativo $79/mes' ||
     ticket.status === 'in_progress'
@@ -414,6 +420,7 @@ export function deriveTicketPriority(ticket: SupportTicket): TicketPriority {
     return 'high';
   }
   if (
+    ticket.service_tier === 'session_50' ||
     ticket.service_tier === 'Optimización $29' ||
     ticket.service_tier === 'Pyme Esencial $39/mes' ||
     ticket.status === 'ready_to_connect'
@@ -668,25 +675,40 @@ export function validateStep2(draft: WizardDraft): ValidationResult {
   return { valid: Object.keys(errors).length === 0, errors };
 }
 
-export function validateStep3(draft: WizardDraft): ValidationResult {
+export function validateStep3(
+  draft: WizardDraft,
+  lang: 'es' | 'en' = 'es'
+): ValidationResult {
   const errors: Record<string, string> = {};
   if (draft.clientName.trim().length < 2) {
-    errors.clientName = 'Ingresa tu nombre completo para emitir el ticket.';
+    errors.clientName =
+      lang === 'en'
+        ? 'Enter your full name to create the ticket.'
+        : 'Ingresa tu nombre completo para emitir el ticket.';
   }
   if (!isValidEmail(draft.clientEmail)) {
     errors.clientEmail =
-      'Ingresa un correo electrónico válido para recibir el comprobante.';
+      lang === 'en'
+        ? 'Enter a valid email address to receive your confirmation.'
+        : 'Ingresa un correo electrónico válido para recibir el comprobante.';
   }
   const age = calculateAgeFromBirthDate(draft.birthDate);
   if (age === null) {
     errors.birthDate =
-      'Ingresa tu fecha de nacimiento válida para verificar la mayoría de edad (+18 años).';
+      lang === 'en'
+        ? 'Enter a valid date of birth to confirm you are 18 or older.'
+        : 'Ingresa tu fecha de nacimiento válida para verificar la mayoría de edad (+18 años).';
   } else if (age < 18) {
-    errors.birthDate = ADULT_RESTRICTION_ERROR;
+    errors.birthDate =
+      lang === 'en'
+        ? 'Remote Support 365 is only available to adults aged 18 and older.'
+        : ADULT_RESTRICTION_ERROR;
   }
   if (!draft.termsAccepted) {
     errors.termsAccepted =
-      'Debes aceptar los Términos y Condiciones, la Política de Privacidad, el Acuerdo de Confidencialidad (NDA) y la Política de Reembolsos.';
+      lang === 'en'
+        ? 'You must accept the Terms of Service, Privacy Policy, Confidentiality Agreement (NDA), and Refund Policy.'
+        : 'Debes aceptar los Términos y Condiciones, la Política de Privacidad, el Acuerdo de Confidencialidad (NDA) y la Política de Reembolsos.';
   }
   return { valid: Object.keys(errors).length === 0, errors };
 }
@@ -811,10 +833,12 @@ export function createTicketFromDraft(
     service_tier: draft.serviceTier,
     billing_mode: billingMode,
     priority:
+      draft.serviceTier === 'session_60' ||
       draft.serviceTier === 'Avanzado $39' ||
       draft.serviceTier === 'Pyme Corporativo $79/mes'
         ? 'high'
-        : draft.serviceTier === 'Optimización $29' ||
+        : draft.serviceTier === 'session_50' ||
+          draft.serviceTier === 'Optimización $29' ||
           draft.serviceTier === 'Pyme Esencial $39/mes'
         ? 'medium'
         : 'low',
@@ -1126,9 +1150,15 @@ export const TECHNICIAN_COMMISSION_TIERS: TechnicianCommissionTier[] =
   getActiveBusinessConfig().commissionTiers;
 
 export function getTechnicianCommissionTier(
-  monthlyResolvedCount: number
+  monthlyResolvedCountOrPerf:
+    | number
+    | {
+        ratingStars?: number;
+        avgResponseMinutes?: number;
+        highDemandEligible?: boolean;
+      } = 0
 ): TechnicianCommissionTier {
-  return getConfiguredCommissionTier(monthlyResolvedCount, getActiveBusinessConfig());
+  return getConfiguredCommissionTier(monthlyResolvedCountOrPerf, getActiveBusinessConfig());
 }
 
 function roundUsdCents(value: number): number {
@@ -1158,26 +1188,39 @@ export function estimateGatewayFeeUsd(
 
 /**
  * Calcula la liquidación del especialista estrictamente sobre el ingreso neto
- * tras comisiones de pasarela (ADR-06), garantizando suma exacta al centavo:
- * technicianNetUsd + platformNetUsd === netAmountUsd.
+ * tras comisiones de pasarela (55% base, hasta 58%–60% por incentivo), garantizando
+ * suma exacta al centavo: technicianNetUsd + platformNetUsd === netAmountUsd.
  */
 export function calculateNetTechnicianPayout(
   grossUsd: number,
-  monthlyResolvedCount: number,
+  monthlyResolvedCountOrPerf:
+    | number
+    | {
+        ratingStars?: number;
+        avgResponseMinutes?: number;
+        highDemandEligible?: boolean;
+      } = 0,
   gateway: PaymentGateway = 'stripe'
 ): NetTechnicianPayoutBreakdown {
   const safeGross = Number.isFinite(grossUsd) && grossUsd > 0 ? roundUsdCents(grossUsd) : 0;
   const gatewayFeeUsd = estimateGatewayFeeUsd(safeGross, gateway);
   const netAmountUsd = Math.max(0, roundUsdCents(safeGross - gatewayFeeUsd));
-  const tier = getTechnicianCommissionTier(monthlyResolvedCount);
-  const commissionPercent: 65 | 75 | 80 | 85 =
-    tier.commissionPercent === 85
-      ? 85
-      : tier.commissionPercent === 80
-        ? 80
-        : tier.commissionPercent === 75
-          ? 75
-          : 65;
+  const tier = getTechnicianCommissionTier(monthlyResolvedCountOrPerf);
+  const pct = tier.commissionPercent;
+  const commissionPercent: NetTechnicianPayoutBreakdown['commissionPercent'] =
+    pct === 60
+      ? 60
+      : pct === 58
+        ? 58
+        : pct === 85
+          ? 85
+          : pct === 80
+            ? 80
+            : pct === 75
+              ? 75
+              : pct === 65
+                ? 65
+                : 55;
   const technicianNetUsd = roundUsdCents((netAmountUsd * commissionPercent) / 100);
   const platformNetUsd = roundUsdCents(netAmountUsd - technicianNetUsd);
 
@@ -1445,8 +1488,8 @@ export function canReassignOrEscalateTicket(
 
 export const PRICE_ADJUSTMENT_JUSTIFICATION_MIN_LENGTH = 15;
 export const ALLOWED_ADJUSTMENT_TIERS: readonly ServiceTier[] = [
-  'Optimización $29',
-  'Avanzado $39',
+  'session_50',
+  'session_60',
 ];
 
 export function createPriceAdjustmentProposal(input: {
@@ -1468,7 +1511,7 @@ export function createPriceAdjustmentProposal(input: {
   if (!ALLOWED_ADJUSTMENT_TIERS.includes(input.proposedTier)) {
     return {
       ok: false,
-      error: 'Solo se puede proponer ajuste hacia Optimización $29 o Avanzado $39.',
+      error: `Solo se puede proponer ajuste hacia ${PRICING_CONFIG.plans.session_50.label.es} o ${PRICING_CONFIG.plans.session_60.label.es}.`,
     };
   }
   const currentPrice = getServiceTierPriceUsd(input.currentTier);
@@ -1968,5 +2011,139 @@ export function getClosureActionButtonClasses(variant: 'confirm' | 'persist'): s
   }
   return `${shared} bg-[#0B192C] hover:bg-[#1E293B] disabled:bg-slate-400 text-white`;
 }
+
+/**
+ * Fase 1 — Aislamiento RLS del Marketplace:
+ * Determina si un operador autenticado puede leer la PII completa de un ticket
+ * (client_name, client_email, rustdesk_id, ticket_messages).
+ * - owner / admin / supervisor activos: acceso total en su organización.
+ * - technician: EXCLUSIVAMENTE tickets asignados a su propio userId.
+ */
+export function canOperatorReadTicketPii(
+  operator: { userId: string; role: string } | null | undefined,
+  ticket:
+    | Pick<SupportTicket, 'assigned_to' | 'assigned_technician_id'>
+    | null
+    | undefined
+): boolean {
+  if (!operator || !ticket) return false;
+  const role = String(operator.role || '').toLowerCase();
+  if (role === 'owner' || role === 'admin' || role === 'supervisor') {
+    return true;
+  }
+  if (role === 'technician') {
+    const uid = String(operator.userId || '').trim();
+    if (!uid) return false;
+    return (
+      ticket.assigned_to === uid ||
+      ticket.assigned_technician_id === uid
+    );
+  }
+  return false;
+}
+
+/**
+ * Fase 1 — Proyección segura para la bolsa de tickets disponibles:
+ * Solo incluye tickets sin asignar con `payment_status = 'authorized'` y
+ * `status = 'ready_to_connect'`, devolviendo ÚNICAMENTE metadatos no-PII
+ * (categoría, SO, tier/precio USD, prioridad).
+ */
+export function projectUnassignedPoolTicket(
+  ticket: Pick<
+    SupportTicket,
+    | 'id'
+    | 'organization_id'
+    | 'organization_name'
+    | 'ticket_code'
+    | 'category'
+    | 'os_type'
+    | 'service_tier'
+    | 'priority'
+    | 'status'
+    | 'payment_status'
+    | 'assigned_to'
+    | 'assigned_technician_id'
+    | 'anonymized_at'
+    | 'created_at'
+  >
+): UnassignedPoolTicket | null {
+  if (
+    ticket.assigned_to !== null ||
+    ticket.assigned_technician_id !== null ||
+    ticket.anonymized_at !== null && ticket.anonymized_at !== undefined ||
+    ticket.status !== 'ready_to_connect' ||
+    ticket.payment_status !== 'authorized'
+  ) {
+    return null;
+  }
+
+  return {
+    id: ticket.id,
+    organization_id: ticket.organization_id,
+    organization_name: ticket.organization_name || 'Remote Support 365 HQ',
+    ticket_code: ticket.ticket_code,
+    category: ticket.category,
+    os_type: ticket.os_type,
+    service_tier: ticket.service_tier,
+    price_usd: getServiceTierPriceUsd(ticket.service_tier),
+    priority: ticket.priority || 'medium',
+    status: ticket.status,
+    payment_status: ticket.payment_status,
+    created_at: ticket.created_at,
+  };
+}
+
+/**
+ * Hidrata una fila no-PII de `get_unassigned_ticket_pool()` en un objeto `SupportTicket`
+ * enmascarado para la bandeja del técnico antes de la aceptación atómica.
+ */
+export function hydrateRedactedPoolTicket(
+  poolRow: UnassignedPoolTicket
+): SupportTicket {
+  return {
+    id: poolRow.id,
+    ticket_code: poolRow.ticket_code,
+    organization_id: poolRow.organization_id,
+    organization_name: poolRow.organization_name || 'Remote Support 365 HQ',
+    category: poolRow.category,
+    os_type: poolRow.os_type,
+    service_tier: poolRow.service_tier,
+    billing_mode: 'one_time',
+    priority: poolRow.priority || 'medium',
+    problem_description:
+      'Detalle completo y datos de conexión protegidos hasta aceptar el ticket.',
+    ai_diagnosis_summary: 'Disponible automáticamente al aceptar el ticket.',
+    ai_diagnosis: null,
+    human_reviewed_at: null,
+    human_reviewed_by: null,
+    is_pool_redacted: true,
+    client_name: 'Cliente protegido (visible al aceptar)',
+    client_email: '',
+    client_birth_date: null,
+    is_adult_verified: true,
+    terms_accepted_at: null,
+    terms_version: null,
+    marketing_opt_in: false,
+    subscription_status: 'none',
+    anonymized_at: null,
+    rustdesk_id: null,
+    agent_type: 'temporary',
+    agent_downloaded: false,
+    consent_accepted: false,
+    consent_accepted_at: null,
+    payment_status: poolRow.payment_status,
+    status: poolRow.status,
+    assigned_to: null,
+    assigned_technician_id: null,
+    assigned_technician_name: null,
+    assigned_technician_specialty: null,
+    resolution_notes: null,
+    client_session_token: '',
+    claimed_at: null,
+    resolved_at: null,
+    created_at: poolRow.created_at,
+  };
+}
+
 
 

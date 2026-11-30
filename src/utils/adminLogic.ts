@@ -21,6 +21,7 @@ import type {
 } from '../types/support';
 import type { BehaviorAnalyticsSummary } from './analyticsTracker';
 import { estimateGatewayFeeUsd, getServiceTierPriceUsd } from './ticketLogic';
+import { PRICING_CONFIG, getSpecialistCommissionPercent } from '../config/pricing';
 
 export const DEFAULT_ADMIN_ORG_ID = '00000000-0000-4000-8000-000000000001';
 
@@ -29,40 +30,40 @@ function roundUsdCents(value: number): number {
 }
 
 /**
- * Catálogo inicial sincronizado con las tarifas vigentes aprobadas:
- * Express $15 / reg $25, Optimización $29 / reg $40, Avanzado $39 / reg $55,
- * Pyme Esencial $39/mes, Pyme Corporativo $79/mes, SaaS $29/$49/$79, addons +$12/+$9.
+ * Catálogo inicial sincronizado con PRICING_CONFIG:
+ * Sesión 30 min ($25), Sesión 50 min ($40), Sesión 60 min ($50),
+ * más planes Pyme/SaaS en standby y add-on.
  */
 export const DEFAULT_SERVICE_PLANS: ServicePlanRecord[] = [
   {
     id: '20000000-0000-4000-8000-000000000001',
     organization_id: DEFAULT_ADMIN_ORG_ID,
-    slug: 'express-15',
-    name: 'Soporte Express',
+    slug: 'session-30',
+    name: PRICING_CONFIG.plans.session_30.label.es,
     plan_group: 'one_time',
-    regular_price_usd: 25,
-    promo_price_usd: 15,
-    sla_minutes: 30,
+    regular_price_usd: PRICING_CONFIG.plans.session_30.priceUsd,
+    promo_price_usd: PRICING_CONFIG.plans.session_30.priceUsd,
+    sla_minutes: PRICING_CONFIG.plans.session_30.durationMinutes,
     tier_min_volume: 1,
     tier_max_volume: null,
     features: [
-      'Resolución de 1 incidencia puntual',
+      'Resolución de 1 incidencia puntual (hasta 30 min)',
       'Conexión remota cifrada TLS 1.3',
       'Garantía de resolución 48 h',
     ],
     is_featured: false,
     is_active: true,
-    updated_at: '2026-11-27T00:00:00.000Z',
+    updated_at: '2026-11-29T00:00:00.000Z',
   },
   {
     id: '20000000-0000-4000-8000-000000000002',
     organization_id: DEFAULT_ADMIN_ORG_ID,
-    slug: 'optimizacion-29',
-    name: 'Optimización y Limpieza',
+    slug: 'session-50',
+    name: PRICING_CONFIG.plans.session_50.label.es,
     plan_group: 'one_time',
-    regular_price_usd: 40,
-    promo_price_usd: 29,
-    sla_minutes: 45,
+    regular_price_usd: PRICING_CONFIG.plans.session_50.priceUsd,
+    promo_price_usd: PRICING_CONFIG.plans.session_50.priceUsd,
+    sla_minutes: PRICING_CONFIG.plans.session_50.durationMinutes,
     tier_min_volume: 1,
     tier_max_volume: null,
     features: [
@@ -72,27 +73,27 @@ export const DEFAULT_SERVICE_PLANS: ServicePlanRecord[] = [
     ],
     is_featured: true,
     is_active: true,
-    updated_at: '2026-11-27T00:00:00.000Z',
+    updated_at: '2026-11-29T00:00:00.000Z',
   },
   {
     id: '20000000-0000-4000-8000-000000000003',
     organization_id: DEFAULT_ADMIN_ORG_ID,
-    slug: 'avanzado-39',
-    name: 'Soporte Avanzado / Empresa',
+    slug: 'session-60',
+    name: PRICING_CONFIG.plans.session_60.label.es,
     plan_group: 'one_time',
-    regular_price_usd: 55,
-    promo_price_usd: 39,
-    sla_minutes: 60,
+    regular_price_usd: PRICING_CONFIG.plans.session_60.priceUsd,
+    promo_price_usd: PRICING_CONFIG.plans.session_60.priceUsd,
+    sla_minutes: PRICING_CONFIG.plans.session_60.durationMinutes,
     tier_min_volume: 1,
     tier_max_volume: null,
     features: [
       'Diagnóstico de pantalla azul (BSOD) y redes',
-      'Configuración avanzada de VPN y servidores',
-      'Informe técnico de cierre prioritario',
+      'Configuración avanzada de VPN corporativa',
+      'Recuperación de archivos e informe técnico',
     ],
     is_featured: false,
     is_active: true,
-    updated_at: '2026-11-27T00:00:00.000Z',
+    updated_at: '2026-11-29T00:00:00.000Z',
   },
   {
     id: '20000000-0000-4000-8000-000000000004',
@@ -195,25 +196,6 @@ export const DEFAULT_SERVICE_PLANS: ServicePlanRecord[] = [
     updated_at: '2026-11-27T00:00:00.000Z',
   },
   {
-    id: '20000000-0000-4000-8000-000000000009',
-    organization_id: DEFAULT_ADMIN_ORG_ID,
-    slug: 'addon-priority-12',
-    name: 'Add-on Atención Prioritaria 24/7',
-    plan_group: 'addon',
-    regular_price_usd: 19,
-    promo_price_usd: 12,
-    sla_minutes: 10,
-    tier_min_volume: 1,
-    tier_max_volume: null,
-    features: [
-      'Salto al frente de la cola de despacho',
-      'Conexión objetivo en menos de 10 minutos',
-    ],
-    is_featured: false,
-    is_active: true,
-    updated_at: '2026-11-27T00:00:00.000Z',
-  },
-  {
     id: '20000000-0000-4000-8000-000000000010',
     organization_id: DEFAULT_ADMIN_ORG_ID,
     slug: 'addon-backup-9',
@@ -239,58 +221,45 @@ export const DEFAULT_SERVICE_PLANS: ServicePlanRecord[] = [
  * por tipo de miembro (`internal`, `freelancer`, `network`) y volumen mensual.
  */
 export const DEFAULT_COMMISSION_RULES: CommissionRuleRecord[] = [
-  // Freelancer Invitado (ADR-06: 65% / 75% / 80% / 85% sobre neto)
+  // Freelancer Invitado (PRICING_CONFIG: 55% base, 58%–60% por incentivo de desempeño/demanda sobre neto)
   {
     id: '30000000-0000-4000-8000-000000000001',
     organization_id: DEFAULT_ADMIN_ORG_ID,
     member_type: 'freelancer',
     tier_label: 'Freelancer · Base',
     min_monthly_tickets: 0,
-    max_monthly_tickets: 25,
-    commission_percent: 65,
-    min_rating_required: 4.0,
+    max_monthly_tickets: null,
+    commission_percent: PRICING_CONFIG.commission.basePercent,
+    min_rating_required: PRICING_CONFIG.commission.minRatingStars,
     warranty_hold_hours: 48,
     is_active: true,
-    updated_at: '2026-11-27T00:00:00.000Z',
+    updated_at: '2026-11-29T00:00:00.000Z',
   },
   {
     id: '30000000-0000-4000-8000-000000000002',
     organization_id: DEFAULT_ADMIN_ORG_ID,
     member_type: 'freelancer',
-    tier_label: 'Freelancer · Avanzado',
-    min_monthly_tickets: 26,
-    max_monthly_tickets: 100,
-    commission_percent: 75,
-    min_rating_required: 4.3,
+    tier_label: 'Freelancer · Incentivo Respuesta Rápida',
+    min_monthly_tickets: 0,
+    max_monthly_tickets: null,
+    commission_percent: PRICING_CONFIG.commission.incentiveMinPercent,
+    min_rating_required: PRICING_CONFIG.commission.minRatingStars,
     warranty_hold_hours: 48,
     is_active: true,
-    updated_at: '2026-11-27T00:00:00.000Z',
+    updated_at: '2026-11-29T00:00:00.000Z',
   },
   {
     id: '30000000-0000-4000-8000-000000000003',
     organization_id: DEFAULT_ADMIN_ORG_ID,
     member_type: 'freelancer',
-    tier_label: 'Freelancer · Senior',
-    min_monthly_tickets: 101,
-    max_monthly_tickets: 250,
-    commission_percent: 80,
-    min_rating_required: 4.5,
-    warranty_hold_hours: 48,
-    is_active: true,
-    updated_at: '2026-11-27T00:00:00.000Z',
-  },
-  {
-    id: '30000000-0000-4000-8000-000000000004',
-    organization_id: DEFAULT_ADMIN_ORG_ID,
-    member_type: 'freelancer',
-    tier_label: 'Freelancer · Élite',
-    min_monthly_tickets: 251,
+    tier_label: 'Freelancer · Incentivo Alta Demanda 4.8★+',
+    min_monthly_tickets: 0,
     max_monthly_tickets: null,
-    commission_percent: 85,
-    min_rating_required: 4.7,
+    commission_percent: PRICING_CONFIG.commission.incentiveMaxPercent,
+    min_rating_required: 4.8,
     warranty_hold_hours: 48,
     is_active: true,
-    updated_at: '2026-11-27T00:00:00.000Z',
+    updated_at: '2026-11-29T00:00:00.000Z',
   },
   // Técnico Interno (sueldo base + bono variable menor sobre neto)
   {
@@ -454,6 +423,9 @@ export function resolveRoleCommissionOnNet(params: {
   monthlyResolvedCount: number;
   gateway: PaymentGateway;
   rules?: CommissionRuleRecord[];
+  ratingStars?: number;
+  avgResponseMinutes?: number;
+  highDemandEligible?: boolean;
 }): RoleCommissionNetSplit {
   const safeGross =
     Number.isFinite(params.grossUsd) && params.grossUsd > 0
@@ -467,23 +439,39 @@ export function resolveRoleCommissionOnNet(params: {
     params.rules && params.rules.length > 0 ? params.rules : DEFAULT_COMMISSION_RULES
   ).filter((rule) => rule.is_active && rule.member_type === params.memberType);
 
-  const sortedRules = [...sourceRules].sort(
-    (a, b) => a.min_monthly_tickets - b.min_monthly_tickets
-  );
+  let matchedRule: CommissionRuleRecord;
+  let resolvedPercent: number;
 
-  const matchedRule =
-    sortedRules.find(
-      (rule) =>
-        safeCount >= rule.min_monthly_tickets &&
-        (rule.max_monthly_tickets === null || safeCount <= rule.max_monthly_tickets)
-    ) ??
-    sortedRules[sortedRules.length - 1] ??
-    DEFAULT_COMMISSION_RULES[0];
+  if (params.memberType === 'freelancer') {
+    const targetPct = getSpecialistCommissionPercent({
+      ratingStars: params.ratingStars,
+      avgResponseMinutes: params.avgResponseMinutes,
+      highDemandEligible: params.highDemandEligible,
+    });
+    matchedRule =
+      sourceRules.find((rule) => Number(rule.commission_percent) === targetPct) ??
+      sourceRules[0] ??
+      DEFAULT_COMMISSION_RULES[0];
+    resolvedPercent =
+      params.rules && params.rules.length > 0 && sourceRules.length > 0
+        ? Number(matchedRule.commission_percent) || targetPct
+        : targetPct;
+  } else {
+    const sortedRules = [...sourceRules].sort(
+      (a, b) => a.min_monthly_tickets - b.min_monthly_tickets
+    );
+    matchedRule =
+      sortedRules.find(
+        (rule) =>
+          safeCount >= rule.min_monthly_tickets &&
+          (rule.max_monthly_tickets === null || safeCount <= rule.max_monthly_tickets)
+      ) ??
+      sortedRules[sortedRules.length - 1] ??
+      DEFAULT_COMMISSION_RULES[0];
+    resolvedPercent = Number(matchedRule.commission_percent) || 0;
+  }
 
-  const clampedPercent = Math.min(
-    95,
-    Math.max(0, Number(matchedRule.commission_percent) || 0)
-  );
+  const clampedPercent = Math.min(95, Math.max(0, resolvedPercent));
   const technicianNetUsd = roundUsdCents((netAmountUsd * clampedPercent) / 100);
   const platformNetUsd = roundUsdCents(netAmountUsd - technicianNetUsd);
 

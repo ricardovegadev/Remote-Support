@@ -27,6 +27,7 @@ import type {
   TechnicianSpecialty,
   TicketMessage,
   TicketStatus,
+  UnassignedPoolTicket,
   UserAccountProfile,
   UserRole,
 } from '../types/support';
@@ -50,6 +51,7 @@ import {
   computeUpdatedTechnicianRating,
   generateUuid,
   getServiceTierPriceUsd,
+  hydrateRedactedPoolTicket,
   isValidUuid,
   LEGAL_TERMS_VERSION,
   matchTechnicianForTicket,
@@ -1737,6 +1739,7 @@ export const supportAdapter = {
 
       const [
         initialTicketsQuery,
+        unassignedPoolQuery,
         messagesQuery,
         orgsQuery,
         membersQuery,
@@ -1751,6 +1754,9 @@ export const supportAdapter = {
           .select(selectedTicketCols)
           .order('created_at', { ascending: false })
           .order('ticket_code', { ascending: false }),
+        hasOperatorSession
+          ? client.rpc('get_unassigned_ticket_pool')
+          : Promise.resolve({ data: null, error: null }),
         client.from('ticket_messages').select('*').order('created_at', { ascending: true }),
         hasOperatorSession
           ? client.from('organizations').select('*').order('created_at', { ascending: true })
@@ -1962,7 +1968,24 @@ export const supportAdapter = {
 
       const fallbackIds = getLocalFallbackTicketIds();
       const localTickets = this.loadTickets();
-      const remoteIds = new Set(hydratedRemoteTickets.map((t) => t.id));
+      const remotePoolRows: UnassignedPoolTicket[] =
+        !unassignedPoolQuery.error && Array.isArray(unassignedPoolQuery.data)
+          ? (unassignedPoolQuery.data as UnassignedPoolTicket[])
+          : [];
+      const hydratedPoolTickets = remotePoolRows.map((poolRow) =>
+        hydrateRedactedPoolTicket({
+          ...poolRow,
+          organization_name:
+            poolRow.organization_name ||
+            orgLookup.get(poolRow.organization_id) ||
+            'Remote Support 365 HQ',
+        })
+      );
+
+      const remoteIds = new Set<string>([
+        ...hydratedRemoteTickets.map((t) => t.id),
+        ...hydratedPoolTickets.map((t) => t.id),
+      ]);
       const preservedFallbackTickets = localTickets.filter(
         (t) =>
           !remoteIds.has(t.id) &&
@@ -1973,6 +1996,9 @@ export const supportAdapter = {
       const mergedById = new Map<string, SupportTicket>();
       for (const fallbackTicket of preservedFallbackTickets) {
         mergedById.set(fallbackTicket.id, fallbackTicket);
+      }
+      for (const poolTicket of hydratedPoolTickets) {
+        mergedById.set(poolTicket.id, poolTicket);
       }
       for (const remoteTicket of hydratedRemoteTickets) {
         mergedById.set(remoteTicket.id, remoteTicket);

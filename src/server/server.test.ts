@@ -240,7 +240,7 @@ test('Server Phase 0a-0d enforces room tokens, email OTP privacy, webhook-only p
     const createResA = await fetch(`${baseUrl}/api/tickets`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(createTicketPayload('laura.a@example.com', 'Express $15')),
+      body: JSON.stringify(createTicketPayload('laura.a@example.com', 'session_30')),
     });
     assert.equal(createResA.status, 201);
     const dataA = (await createResA.json()) as {
@@ -253,7 +253,7 @@ test('Server Phase 0a-0d enforces room tokens, email OTP privacy, webhook-only p
     const createResB = await fetch(`${baseUrl}/api/tickets`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(createTicketPayload('laura.b@example.com', 'Optimización $29')),
+      body: JSON.stringify(createTicketPayload('laura.b@example.com', 'session_50')),
     });
     assert.equal(createResB.status, 201);
     const ticketB = ((await createResB.json()) as {
@@ -389,7 +389,7 @@ test('Server Phase 0a-0d enforces room tokens, email OTP privacy, webhook-only p
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        ...createTicketPayload('mac.user@example.com', 'Optimización $29'),
+        ...createTicketPayload('mac.user@example.com', 'session_50'),
         osType: 'Mac',
         category: 'Windows lento o bajo rendimiento',
         description: 'Mi MacBook Pro está lento al compilar y abrir aplicaciones.',
@@ -466,7 +466,7 @@ test('Server Phase 0a-0d enforces room tokens, email OTP privacy, webhook-only p
       verified: boolean;
       sessionId: string;
     };
-    assert.equal(stripeSessionData.amountUsd, 15);
+    assert.equal(stripeSessionData.amountUsd, 25);
     assert.equal(stripeSessionData.verified, false);
 
     // verify-session MUST NOT mark ticket as paid
@@ -512,7 +512,7 @@ test('Server Phase 0a-0d enforces room tokens, email OTP privacy, webhook-only p
           mode: 'payment',
           metadata: {
             ticketCode: ticketA.ticket_code,
-            serviceTier: 'Express $15',
+            serviceTier: 'session_30',
             billingMode: 'one_time',
           },
         },
@@ -558,7 +558,7 @@ test('Server Phase 0a-0d enforces room tokens, email OTP privacy, webhook-only p
     assert.equal(verifyAfterJson.verified, true);
     assert.equal(verifyAfterJson.payment_status, 'paid');
 
-    // PayPal flow on ticketB ($29)
+    // PayPal flow on ticketB ($40)
     const paypalOrderRes = await fetch(`${baseUrl}/api/payments/paypal/create-order`, {
       method: 'POST',
       headers: {
@@ -573,7 +573,7 @@ test('Server Phase 0a-0d enforces room tokens, email OTP privacy, webhook-only p
       amountUsd: number;
       verified: boolean;
     };
-    assert.equal(paypalOrderData.amountUsd, 29);
+    assert.equal(paypalOrderData.amountUsd, 40);
     assert.equal(paypalOrderData.verified, false);
 
     // capture-order does NOT mark paid without webhook
@@ -798,14 +798,14 @@ test('Server Phase 0a-0d enforces room tokens, email OTP privacy, webhook-only p
     const payB = paymentsJson.payments.find((p) => p.ticket_id === ticketB.id);
     assert.ok(payA, 'Stripe payment ledger row for ticketA should exist');
     assert.ok(payB, 'PayPal payment ledger row for ticketB should exist');
-    // For $15 Express at 65% base on NET ($15 - $0.74 gateway - $1.50 op = $12.76 -> 65% = $8.29)
-    assert.equal(payA.amount_usd, 15);
-    assert.equal(payA.commission_percent, 65);
-    assert.equal(payA.technician_payout_usd, 8.29);
-    // For $29 Optimización at 65% base on NET ($29 - $1.14 gateway - $1.50 op = $26.36 -> 65% = $17.13)
-    assert.equal(payB.amount_usd, 29);
-    assert.equal(payB.commission_percent, 65);
-    assert.equal(payB.technician_payout_usd, 17.13);
+    // For $25 session_30 at 55% base on NET ($25 - $1.03 gateway - $1.50 op = $22.47 -> 55% = $12.36)
+    assert.equal(payA.amount_usd, 25);
+    assert.equal(payA.commission_percent, 55);
+    assert.equal(payA.technician_payout_usd, 12.36);
+    // For $40 session_50 at 55% base on NET ($40 - $1.46 gateway - $1.50 op = $37.04 -> 55% = $20.37)
+    assert.equal(payB.amount_usd, 40);
+    assert.equal(payB.commission_percent, 55);
+    assert.equal(payB.technician_payout_usd, 20.37);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     if (prevPaymentsMode === undefined) delete process.env.PAYMENTS_MODE;
@@ -821,9 +821,9 @@ test('Server Phase 2 /api/config/business serves single authoritative pricing ov
   const port = 3213;
   const srv = startServerProcess(port, {
     DISABLE_HMR: 'true',
-    BUSINESS_TIER_EXPRESS_USD: '18',
+    BUSINESS_TIER_SESSION_30_USD: '28',
     BUSINESS_OPERATIONAL_COST_USD: '2.00',
-    BUSINESS_COMMISSION_BASE_PCT: '70',
+    BUSINESS_COMMISSION_BASE_PCT: '57',
   });
 
   try {
@@ -840,11 +840,11 @@ test('Server Phase 2 /api/config/business serves single authoritative pricing ov
     };
     assert.equal(json.success, true);
     assert.equal(
-      json.config.serviceTiers.find((t) => t.id === 'Express $15')?.priceUsd,
-      18
+      json.config.serviceTiers.find((t) => t.id === 'session_30')?.priceUsd,
+      28
     );
     assert.equal(json.config.feeConfig.operationalCostUsd, 2);
-    assert.equal(json.config.commissionTiers[0]?.commissionPercent, 70);
+    assert.equal(json.config.commissionTiers[0]?.commissionPercent, 57);
 
     // Phase 3: /api/public/availability omits fake technician counts when Supabase is not configured
     const availRes = await fetch(`http://127.0.0.1:${port}/api/public/availability`);
@@ -910,8 +910,8 @@ test('Server ADR-06 /api/payments/capture and /api/payments/void enforce server-
       }).ticket;
     };
 
-    const ticketCap = await createTicket('cap.audit@example.com', 'Express $15');
-    const ticketVoid = await createTicket('void.audit@example.com', 'Optimización $29');
+    const ticketCap = await createTicket('cap.audit@example.com', 'session_30');
+    const ticketVoid = await createTicket('void.audit@example.com', 'session_50');
 
     // 1. Capture without valid room token or admin role -> 403
     const unauthCap = await fetch(`${baseUrl}/api/payments/capture`, {
@@ -922,7 +922,7 @@ test('Server ADR-06 /api/payments/capture and /api/payments/void enforce server-
     assert.equal(unauthCap.status, 403);
 
     // 2. Authorize + mark pending_client_confirmation, then spoof amountUsd: 1 & monthlyResolvedCount: 500
-    // Server must ignore client amountUsd and monthlyResolvedCount -> grossUsd=15, commissionPercent=65
+    // Server must ignore client amountUsd and monthlyResolvedCount -> grossUsd=25, commissionPercent=55
     const authReadyRes = await fetch(`${baseUrl}/api/payments/sandbox/dispatch-webhook`, {
       method: 'POST',
       headers: {
@@ -963,12 +963,12 @@ test('Server ADR-06 /api/payments/capture and /api/payments/void enforce server-
     assert.equal(capJson1.paymentStatus, 'paid');
     assert.equal(
       capJson1.breakdown.grossUsd,
-      15,
+      25,
       'Spoofed amountUsd from request body must be ignored in favor of authoritative ticket tier price'
     );
     assert.equal(
       capJson1.breakdown.commissionPercent,
-      65,
+      55,
       'Spoofed monthlyResolvedCount from request body must not escalate commission tier'
     );
 
@@ -1230,7 +1230,7 @@ test('Server POST /api/admin/tickets/:id/reassign enforces handover notes (>=15 
         birthDate: '1990-05-15',
         osType: 'Windows',
         category: 'Pantallazos azules (BSOD)',
-        serviceTier: 'Avanzado $39',
+        serviceTier: 'session_60',
         billingMode: 'one_time',
         description: 'Error crítico BSOD al iniciar aplicación contable en Windows 11.',
         termsAccepted: true,
@@ -1354,7 +1354,7 @@ test('Server Bloque A contingencies: price-adjustment requires client token, har
   const baseUrl = `http://127.0.0.1:${address.port}`;
 
   try {
-    // Create Express $15 ticket
+    // Create session_30 ticket
     const createRes = await fetch(`${baseUrl}/api/tickets`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1364,7 +1364,7 @@ test('Server Bloque A contingencies: price-adjustment requires client token, har
         birthDate: '1988-03-10',
         osType: 'Windows',
         category: 'Problemas de Wi-Fi o red',
-        serviceTier: 'Express $15',
+        serviceTier: 'session_30',
         billingMode: 'one_time',
         description: 'Mi laptop pierde conexión Wi-Fi y presenta errores de sistema.',
         termsAccepted: true,
@@ -1376,7 +1376,7 @@ test('Server Bloque A contingencies: price-adjustment requires client token, har
       ticket: { id: string; ticket_code: string; client_session_token: string };
     };
 
-    // 1. Propose price adjustment ($15 -> $29) does NOT unilaterally mutate service_tier
+    // 1. Propose price adjustment ($25 -> $40) does NOT unilaterally mutate service_tier
     const proposeRes = await fetch(`${baseUrl}/api/tickets/${ticket.id}/price-adjustment/propose`, {
       method: 'POST',
       headers: {
@@ -1384,7 +1384,7 @@ test('Server Bloque A contingencies: price-adjustment requires client token, har
         Authorization: 'Bearer admin-token',
       },
       body: JSON.stringify({
-        proposedTier: 'Optimización $29',
+        proposedTier: 'session_50',
         justification: 'Se detectó infección por malware que altera el adaptador de red y requiere limpieza completa.',
       }),
     });
@@ -1395,7 +1395,7 @@ test('Server Bloque A contingencies: price-adjustment requires client token, har
         headers: { 'x-ticket-token': ticket.client_session_token },
       })
     ).json()) as { ticket: { service_tier: string; price_adjustment_proposal: { status: string } } };
-    assert.equal(beforeApprove.ticket.service_tier, 'Express $15');
+    assert.equal(beforeApprove.ticket.service_tier, 'session_30');
     assert.equal(beforeApprove.ticket.price_adjustment_proposal.status, 'pending');
 
     // 2. Responding without valid client room token MUST fail 403
@@ -1406,7 +1406,7 @@ test('Server Bloque A contingencies: price-adjustment requires client token, har
     });
     assert.equal(badRespond.status, 403);
 
-    // 3. Explicit client approval updates service_tier to Optimización $29
+    // 3. Explicit client approval updates service_tier to session_50
     const approveRes = await fetch(`${baseUrl}/api/tickets/${ticket.id}/price-adjustment/respond`, {
       method: 'POST',
       headers: {
@@ -1421,7 +1421,7 @@ test('Server Bloque A contingencies: price-adjustment requires client token, har
         headers: { 'x-ticket-token': ticket.client_session_token },
       })
     ).json()) as { ticket: { service_tier: string; price_adjustment_proposal: { status: string } } };
-    assert.equal(afterApprove.ticket.service_tier, 'Optimización $29');
+    assert.equal(afterApprove.ticket.service_tier, 'session_50');
     assert.equal(afterApprove.ticket.price_adjustment_proposal.status, 'approved');
 
     // 4. Pause session due to power/network loss sets paused_connection_lost + 24h reconnect window
@@ -1611,7 +1611,7 @@ test('Reconnection Protocol HTTP: heartbeat, trigger-standby, idempotent send-re
         birthDate: '1990-05-10',
         category: 'Problemas de Wi-Fi o red',
         osType: 'Windows',
-        serviceTier: 'Express $15',
+        serviceTier: 'session_30',
         billingMode: 'one_time',
         description: 'Mi Wi-Fi se desconecta cada 5 minutos al usar Zoom.',
         termsAccepted: true,
@@ -1820,7 +1820,7 @@ test('Fase 0: /api/payments/capture rejects unpersisted/unconfirmed/expired pre-
           termsAccepted: true,
           category: 'Problemas de Wi-Fi o red',
           osType: 'Windows',
-          serviceTier: 'Express $15',
+          serviceTier: 'session_30',
           billingMode: 'one_time',
           description: 'Verificación estricta de acceso a sala y preautorización.',
           marketingOptIn: false,
@@ -1934,6 +1934,720 @@ test('Fase 0: /api/payments/capture rejects unpersisted/unconfirmed/expired pre-
     else process.env.PAYMENTS_MODE = prevPaymentsMode;
   }
 });
+
+test('Server Fase 1 RLS marketplace isolation: technician cannot read unassigned or other-tech PII/messages and pool only returns authorized non-PII metadata', async () => {
+  const prevPaymentsMode = process.env.PAYMENTS_MODE;
+  process.env.PAYMENTS_MODE = 'sandbox';
+
+  const { createServerApp } = await import('../../server.ts');
+  const techAId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+  const techBId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2';
+
+  const app = createServerApp({
+    verifyOperatorToken: async (token) => {
+      if (token === 'tok_owner_f1') return { userId: '00000000-0000-4000-8000-000000000010', role: 'owner' };
+      if (token === 'tok_tech_a_f1') return { userId: techAId, role: 'technician' };
+      if (token === 'tok_tech_b_f1') return { userId: techBId, role: 'technician' };
+      return null;
+    },
+  });
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const createTicket = async (email: string, serviceTier: string) => {
+      const res = await fetch(`${baseUrl}/api/tickets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientName: `Cliente ${email}`,
+          clientEmail: email,
+          birthDate: '1991-03-10',
+          termsAccepted: true,
+          category: 'Problemas de Wi-Fi o red',
+          osType: 'Windows',
+          serviceTier,
+          billingMode: 'one_time',
+          description: 'Conexión Wi-Fi inestable al trabajar desde casa en Windows.',
+          marketingOptIn: false,
+        }),
+      });
+      assert.equal(res.status, 201);
+      const body = (await res.json()) as {
+        ticket: { id: string; ticket_code: string; client_session_token: string };
+      };
+      return body.ticket;
+    };
+
+    // 1) Pending unassigned ticket (must NOT appear in pool)
+    const ticketPending = await createTicket('pending-f1@example.com', 'session_30');
+
+    // 2) Pre-authorized unassigned ticket (MUST appear in pool WITHOUT PII, and 403 on direct read by Tech A)
+    const ticketPoolAuth = await createTicket('pool-auth-f1@example.com', 'session_50');
+    const authPoolRes = await fetch(`${baseUrl}/api/payments/sandbox/dispatch-webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': ticketPoolAuth.client_session_token,
+      },
+      body: JSON.stringify({
+        ticketCode: ticketPoolAuth.ticket_code,
+        action: 'authorize',
+        gateway: 'stripe',
+        markPendingConfirmation: false,
+      }),
+    });
+    assert.equal(authPoolRes.status, 200);
+
+    // 3) Authorized ticket assigned to Tech B (INVISIBLE to Tech A, VISIBLE to Tech B & Owner)
+    const ticketAssignedB = await createTicket('assigned-b-f1@example.com', 'session_60');
+    const authBRes = await fetch(`${baseUrl}/api/payments/sandbox/dispatch-webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': ticketAssignedB.client_session_token,
+      },
+      body: JSON.stringify({
+        ticketCode: ticketAssignedB.ticket_code,
+        action: 'authorize',
+        gateway: 'stripe',
+        markPendingConfirmation: false,
+      }),
+    });
+    assert.equal(authBRes.status, 200);
+
+    const assignToBRes = await fetch(
+      `${baseUrl}/api/admin/tickets/${encodeURIComponent(ticketAssignedB.id)}/reassign`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok_owner_f1',
+        },
+        body: JSON.stringify({
+          nextTechId: techBId,
+          nextTechName: 'Especialista B',
+          nextTechSpecialty: 'Windows & BSOD',
+          handoverNotes: 'Asignación inicial directa a Especialista B para prueba de aislamiento RLS.',
+        }),
+      }
+    );
+    assert.equal(assignToBRes.status, 200);
+
+    // Assertion A: Tech A gets 403 trying to read unassigned pool ticket PII & messages
+    const techAUnassignedRes = await fetch(
+      `${baseUrl}/api/tickets/${encodeURIComponent(ticketPoolAuth.ticket_code)}`,
+      { headers: { Authorization: 'Bearer tok_tech_a_f1' } }
+    );
+    assert.equal(techAUnassignedRes.status, 403);
+
+    // Assertion B: Tech A gets 403 trying to read Tech B's assigned ticket PII & messages
+    const techAOtherRes = await fetch(
+      `${baseUrl}/api/tickets/${encodeURIComponent(ticketAssignedB.ticket_code)}`,
+      { headers: { Authorization: 'Bearer tok_tech_a_f1' } }
+    );
+    assert.equal(techAOtherRes.status, 403);
+
+    // Assertion C: Tech B CAN read their own assigned ticket (200)
+    const techBOwnRes = await fetch(
+      `${baseUrl}/api/tickets/${encodeURIComponent(ticketAssignedB.ticket_code)}`,
+      { headers: { Authorization: 'Bearer tok_tech_b_f1' } }
+    );
+    assert.equal(techBOwnRes.status, 200);
+    const techBOwnJson = (await techBOwnRes.json()) as { ticket: { client_email: string } };
+    assert.equal(techBOwnJson.ticket.client_email, 'assigned-b-f1@example.com');
+
+    // Assertion D: Owner CAN read org unassigned ticket (200)
+    const ownerReadRes = await fetch(
+      `${baseUrl}/api/tickets/${encodeURIComponent(ticketPoolAuth.ticket_code)}`,
+      { headers: { Authorization: 'Bearer tok_owner_f1' } }
+    );
+    assert.equal(ownerReadRes.status, 200);
+
+    // Assertion E: Pool endpoint returns ONLY authorized unassigned ticket with ZERO PII
+    const poolRes = await fetch(`${baseUrl}/api/operator/ticket-pool`, {
+      headers: { Authorization: 'Bearer tok_tech_a_f1' },
+    });
+    assert.equal(poolRes.status, 200);
+    const poolJson = (await poolRes.json()) as {
+      success: boolean;
+      pool: Array<Record<string, unknown>>;
+    };
+    assert.equal(poolJson.success, true);
+
+    const codes = poolJson.pool.map((item) => item.ticket_code);
+    assert.ok(codes.includes(ticketPoolAuth.ticket_code), 'authorized unassigned ticket must appear in pool');
+    assert.equal(codes.includes(ticketPending.ticket_code), false, 'pending ticket must NOT appear in pool');
+    assert.equal(codes.includes(ticketAssignedB.ticket_code), false, 'assigned ticket must NOT appear in pool');
+
+    const poolItem = poolJson.pool.find((item) => item.ticket_code === ticketPoolAuth.ticket_code)!;
+    assert.equal(poolItem.category, 'Problemas de Wi-Fi o red');
+    assert.equal(poolItem.os_type, 'Windows');
+    assert.equal(poolItem.price_usd, 40);
+    assert.equal(poolItem.payment_status, 'authorized');
+    for (const piiField of [
+      'client_name',
+      'client_email',
+      'client_birth_date',
+      'rustdesk_id',
+      'problem_description',
+      'client_session_token',
+      'messages',
+    ]) {
+      assert.equal(piiField in poolItem, false, `pool item leaked PII field: ${piiField}`);
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (prevPaymentsMode === undefined) delete process.env.PAYMENTS_MODE;
+    else process.env.PAYMENTS_MODE = prevPaymentsMode;
+  }
+});
+
+test('Server Fase 2 AI assistant: blocks unreviewed guides, serves reviewed guide 1 step at a time with disconnectWarning, escalates high risk, filters unsafe model output, enforces limits, and records self_solved metric', async () => {
+  const { createServerApp } = await import('../../server.ts');
+  const { SAFE_TROUBLESHOOTING_GUIDES } = await import('../data/safeTroubleshootingGuides.ts');
+
+  // 1) Default catalog (all reviewed: { es: false, en: false }) MUST NEVER invoke model or invent steps
+  let defaultModelCalls = 0;
+  const defaultApp = createServerApp({
+    trustProxyHops: 1,
+    generateReceptionistGuidance: async () => {
+      defaultModelCalls += 1;
+      return {
+        selectedGuideId: 'win-wifi-network-reset',
+        preDiagnosis: 'No debe llamarse',
+        stepExplanation: 'No debe llamarse',
+      };
+    },
+  });
+  const defaultServer = http.createServer(defaultApp);
+  await new Promise<void>((resolve) => defaultServer.listen(0, '127.0.0.1', () => resolve()));
+  const defaultAddr = defaultServer.address();
+  assert.ok(defaultAddr && typeof defaultAddr === 'object');
+  const defaultBaseUrl = `http://127.0.0.1:${defaultAddr.port}`;
+
+  try {
+    const unreviewedRes = await fetch(`${defaultBaseUrl}/api/ai/receptionist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'f2-unrev-1',
+        osType: 'Windows',
+        category: 'Problemas de Wi-Fi o red',
+        description: 'Mi Wi-Fi se desconecta constantemente en Windows.',
+        lang: 'es',
+      }),
+    });
+    assert.equal(unreviewedRes.status, 200);
+    const unreviewedJson = (await unreviewedRes.json()) as {
+      fallbackMode: string;
+      guidePendingReview: boolean;
+      selfServiceSteps: string[];
+      preDiagnosis: string;
+      lang: string;
+      quotaConsumed: boolean;
+    };
+    assert.equal(defaultModelCalls, 0, 'model must NOT be invoked when matching guide is reviewed=false');
+    assert.equal(unreviewedJson.fallbackMode, 'basic_prediagnosis');
+    assert.equal(unreviewedJson.guidePendingReview, true);
+    assert.equal(unreviewedJson.lang, 'es');
+    assert.equal(unreviewedJson.quotaConsumed, false);
+    assert.deepEqual(unreviewedJson.selfServiceSteps, []);
+    assert.match(unreviewedJson.preDiagnosis, /Pre-diagnóstico básico/i);
+
+    // Same unreviewed check in English -> 100% English "Basic pre-diagnosis" without Spanish leakage
+    const unreviewedEnRes = await fetch(`${defaultBaseUrl}/api/ai/receptionist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'f2-unrev-en-1',
+        osType: 'Windows',
+        category: 'Problemas de Wi-Fi o red',
+        description: 'My Wi-Fi keeps disconnecting on Windows.',
+        lang: 'en',
+      }),
+    });
+    assert.equal(unreviewedEnRes.status, 200);
+    const unreviewedEnJson = (await unreviewedEnRes.json()) as {
+      fallbackMode: string;
+      guidePendingReview: boolean;
+      selfServiceSteps: string[];
+      preDiagnosis: string;
+      lang: string;
+      quickReplies: string[];
+    };
+    assert.equal(defaultModelCalls, 0);
+    assert.equal(unreviewedEnJson.fallbackMode, 'basic_prediagnosis');
+    assert.equal(unreviewedEnJson.guidePendingReview, true);
+    assert.equal(unreviewedEnJson.lang, 'en');
+    assert.deepEqual(unreviewedEnJson.selfServiceSteps, []);
+    assert.match(unreviewedEnJson.preDiagnosis, /Basic pre-diagnosis/i);
+    assert.doesNotMatch(unreviewedEnJson.preDiagnosis, /Pre-diagnóstico|especialista/i);
+    assert.ok(unreviewedEnJson.quickReplies.includes('Talk to a specialist'));
+  } finally {
+    await new Promise<void>((resolve) => defaultServer.close(() => resolve()));
+  }
+
+  // 2) Reviewed guide + safety pre-classifier + post-model output filter + session/budget limits + metric
+  const reviewedGuides = SAFE_TROUBLESHOOTING_GUIDES.map((g) =>
+    g.id === 'win-wifi-network-reset' ? { ...g, reviewed: { es: true, en: true } } : g
+  );
+  let reviewedModelCalls = 0;
+  let forceUnsafeOutput = false;
+
+  const app = createServerApp({
+    trustProxyHops: 1,
+    aiGuides: reviewedGuides,
+    aiLimits: {
+      maxMessagesPerSession: 2,
+      maxMessagesPerIpPerDay: 5,
+      globalDailyBudgetUsd: 0.006,
+      estimatedCostPerCallUsd: 0.002,
+    },
+    generateReceptionistGuidance: async ({ selectedGuide, stepIndex, lang }) => {
+      reviewedModelCalls += 1;
+      if (forceUnsafeOutput) {
+        return {
+          selectedGuideId: selectedGuide.id,
+          preDiagnosis: lang === 'en' ? 'Let us fix it fast.' : 'Vamos a repararlo rápido.',
+          stepExplanation:
+            lang === 'en'
+              ? 'Open Registry Editor and send me your password and 2FA code here.'
+              : 'Abre regedit y envíame tu contraseña de Wi-Fi y código 2FA por aquí.',
+        };
+      }
+      const localized = selectedGuide.content[lang];
+      const step = localized.steps[stepIndex] ?? localized.steps[0];
+      return {
+        selectedGuideId: selectedGuide.id,
+        preDiagnosis:
+          lang === 'en'
+            ? `Let's review "${localized.title}" step by step.`
+            : `Revisemos juntos "${localized.title}" paso a paso.`,
+        stepExplanation: step.instruction,
+      };
+    },
+  });
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    // A. High-risk pre-classifier bypasses Gemini completely (0 calls, escalatedBySafety=true) in ES & EN
+    const highRiskRes = await fetch(`${baseUrl}/api/ai/receptionist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'f2-risk-1',
+        osType: 'Windows',
+        category: 'Otro',
+        description: 'Creo que me hackearon la cuenta y veo movimientos en mi banca en línea.',
+        lang: 'es',
+      }),
+    });
+    assert.equal(highRiskRes.status, 200);
+    const highRiskJson = (await highRiskRes.json()) as {
+      escalatedBySafety: boolean;
+      selfServiceSteps: string[];
+      lang: string;
+    };
+    assert.equal(highRiskJson.escalatedBySafety, true);
+    assert.equal(highRiskJson.lang, 'es');
+    assert.deepEqual(highRiskJson.selfServiceSteps, []);
+    assert.equal(reviewedModelCalls, 0, 'high-risk pre-classifier must NOT invoke Gemini');
+
+    const highRiskEnRes = await fetch(`${baseUrl}/api/ai/receptionist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'f2-risk-en-1',
+        osType: 'Windows',
+        category: 'Otro',
+        description: 'Someone broke into my account and I see bank fraud in my online banking.',
+        lang: 'en',
+      }),
+    });
+    assert.equal(highRiskEnRes.status, 200);
+    const highRiskEnJson = (await highRiskEnRes.json()) as {
+      escalatedBySafety: boolean;
+      preDiagnosis: string;
+      lang: string;
+    };
+    assert.equal(highRiskEnJson.escalatedBySafety, true);
+    assert.equal(highRiskEnJson.lang, 'en');
+    assert.doesNotMatch(highRiskEnJson.preDiagnosis, /especialista|financiera|autoayuda/i);
+    assert.equal(reviewedModelCalls, 0);
+
+    // B. Reviewed guide serves Step 3 (index 2) with explicit IP/DNS disconnectWarning
+    const step3Res = await fetch(`${baseUrl}/api/ai/receptionist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '198.51.100.10' },
+      body: JSON.stringify({
+        sessionId: 'f2-sess-1',
+        osType: 'Windows',
+        category: 'Problemas de Wi-Fi o red',
+        description: 'Mi Wi-Fi se desconecta en Windows',
+        guideId: 'win-wifi-network-reset',
+        stepIndex: 2,
+        lang: 'es',
+      }),
+    });
+    assert.equal(step3Res.status, 200);
+    const step3Json = (await step3Res.json()) as {
+      source: string;
+      activeGuideId: string;
+      activeStepIndex: number;
+      selfServiceSteps: string[];
+      activeStep: { stepNumber: number; disconnectWarning?: string };
+      quickReplies: string[];
+      quotaConsumed: boolean;
+    };
+    assert.equal(step3Json.source, 'gemini');
+    assert.equal(step3Json.quotaConsumed, true);
+    assert.equal(step3Json.activeGuideId, 'win-wifi-network-reset');
+    assert.equal(step3Json.activeStepIndex, 2);
+    assert.equal(step3Json.selfServiceSteps.length, 1, 'must serve exactly 1 step at a time');
+    assert.ok(step3Json.activeStep.disconnectWarning?.includes('desconexión'));
+    assert.ok(step3Json.quickReplies.length >= 2);
+    assert.equal(reviewedModelCalls, 1);
+
+    // B2. Quick-reply local step navigation (`navigationMode: 'local_step'`) consumes 0 quota & 0 Gemini calls
+    const localNavRes = await fetch(`${baseUrl}/api/ai/receptionist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '198.51.100.10' },
+      body: JSON.stringify({
+        sessionId: 'f2-sess-1',
+        osType: 'Windows',
+        category: 'Problemas de Wi-Fi o red',
+        description: 'Next step',
+        guideId: 'win-wifi-network-reset',
+        stepIndex: 2,
+        navigationMode: 'local_step',
+        lang: 'en',
+      }),
+    });
+    assert.equal(localNavRes.status, 200);
+    const localNavJson = (await localNavRes.json()) as {
+      source: string;
+      lang: string;
+      quotaConsumed: boolean;
+      activeStep: { stepNumber: number; disconnectWarning?: string };
+      preDiagnosis: string;
+    };
+    assert.equal(localNavJson.source, 'guide');
+    assert.equal(localNavJson.lang, 'en');
+    assert.equal(localNavJson.quotaConsumed, false);
+    assert.equal(localNavJson.activeStep.stepNumber, 3);
+    assert.match(localNavJson.activeStep.disconnectWarning ?? '', /temporary disconnect/i);
+    assert.doesNotMatch(localNavJson.preDiagnosis, /paso a paso|especialista/i);
+    assert.equal(reviewedModelCalls, 1, 'local_step quick reply must NOT invoke Gemini');
+
+    // C. Post-model safety filter blocks destructive/password output from model
+    forceUnsafeOutput = true;
+    const unsafeRes = await fetch(`${baseUrl}/api/ai/receptionist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '198.51.100.10' },
+      body: JSON.stringify({
+        sessionId: 'f2-sess-1',
+        osType: 'Windows',
+        category: 'Problemas de Wi-Fi o red',
+        description: 'Sigue fallando el Wi-Fi',
+        guideId: 'win-wifi-network-reset',
+        stepIndex: 0,
+        lang: 'es',
+      }),
+    });
+    assert.equal(unsafeRes.status, 200);
+    const unsafeJson = (await unsafeRes.json()) as {
+      source: string;
+      fallbackMode: string;
+      selfServiceSteps: string[];
+      preDiagnosis: string;
+    };
+    assert.equal(unsafeJson.source, 'fallback');
+    assert.equal(unsafeJson.fallbackMode, 'basic_prediagnosis');
+    assert.deepEqual(unsafeJson.selfServiceSteps, []);
+    assert.doesNotMatch(unsafeJson.preDiagnosis, /regedit|contraseña/i);
+    forceUnsafeOutput = false;
+
+    // D. Session limit (3rd model message in f2-sess-1 blocked before calling model)
+    const callsBeforeSessionLimit = reviewedModelCalls;
+    const sessLimitRes = await fetch(`${baseUrl}/api/ai/receptionist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '198.51.100.10' },
+      body: JSON.stringify({
+        sessionId: 'f2-sess-1',
+        osType: 'Windows',
+        category: 'Problemas de Wi-Fi o red',
+        description: 'Otro intento en misma sesión',
+        lang: 'es',
+      }),
+    });
+    assert.equal(sessLimitRes.status, 200);
+    const sessLimitJson = (await sessLimitRes.json()) as {
+      limitReached: string;
+      fallbackMode: string;
+      selfServiceSteps: string[];
+    };
+    assert.equal(sessLimitJson.limitReached, 'session');
+    assert.equal(sessLimitJson.fallbackMode, 'basic_prediagnosis');
+    assert.deepEqual(sessLimitJson.selfServiceSteps, []);
+    assert.equal(reviewedModelCalls, callsBeforeSessionLimit);
+
+    // E. Global daily budget cap ($0.006 => max 3 calls at $0.002 each; 2 already used above)
+    const thirdGlobalRes = await fetch(`${baseUrl}/api/ai/receptionist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '198.51.100.11' },
+      body: JSON.stringify({
+        sessionId: 'f2-sess-2',
+        osType: 'Windows',
+        category: 'Problemas de Wi-Fi o red',
+        description: 'Wi-Fi falla en otro equipo',
+        lang: 'es',
+      }),
+    });
+    assert.equal(thirdGlobalRes.status, 200);
+    assert.equal(reviewedModelCalls, 3);
+
+    const fourthGlobalRes = await fetch(`${baseUrl}/api/ai/receptionist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '198.51.100.12' },
+      body: JSON.stringify({
+        sessionId: 'f2-sess-3',
+        osType: 'Windows',
+        category: 'Problemas de Wi-Fi o red',
+        description: 'Wi-Fi falla tras agotar tope global',
+        lang: 'es',
+      }),
+    });
+    assert.equal(fourthGlobalRes.status, 200);
+    const fourthGlobalJson = (await fourthGlobalRes.json()) as {
+      limitReached: string;
+      fallbackMode: string;
+      preDiagnosis: string;
+    };
+    assert.equal(fourthGlobalJson.limitReached, 'global_budget');
+    assert.equal(fourthGlobalJson.fallbackMode, 'basic_prediagnosis');
+    assert.match(fourthGlobalJson.preDiagnosis, /cupo diario/i);
+    assert.equal(reviewedModelCalls, 3, 'global budget cap must block 4th Gemini call');
+
+    // F. Record "resuelto por IA" metric in ai_interactions (resolved_without_ticket = true)
+    const metricRes = await fetch(`${baseUrl}/api/ai/interactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'f2-sess-2',
+        category: 'Problemas de Wi-Fi o red',
+        osType: 'Windows',
+        feedback: 'self_solved',
+        source: 'gemini',
+      }),
+    });
+    assert.equal(metricRes.status, 201);
+    const metricJson = (await metricRes.json()) as {
+      success: boolean;
+      interaction: { feedback: string; resolved_without_ticket: boolean };
+    };
+    assert.equal(metricJson.success, true);
+    assert.equal(metricJson.interaction.feedback, 'self_solved');
+    assert.equal(metricJson.interaction.resolved_without_ticket, true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Bloque 1 (Anti-spoofing Cloud Run IP + persistent quota consumer): rotating spoofed leftmost X-Forwarded-For cannot evade per-IP limit and local_step never invokes consumeAiQuota', async () => {
+  const { createServerApp } = await import('../../server.ts');
+  const { SAFE_TROUBLESHOOTING_GUIDES } = await import('../data/safeTroubleshootingGuides.ts');
+
+  const reviewedGuides = SAFE_TROUBLESHOOTING_GUIDES.map((g) =>
+    g.id === 'win-wifi-network-reset' ? { ...g, reviewed: { es: true, en: true } } : g
+  );
+
+  // 1) Verify real Express trust proxy = 1 resolves rightmost Cloud Run hop (203.0.113.50)
+  //    and blocks the 3rd request even when attacker rotates leftmost spoofed X-Forwarded-For + sessionId
+  const seenQuotaChecks: Array<{ ip: string; ipKey: string; sessionId: string }> = [];
+  const ipCounts = new Map<string, number>();
+  let modelCalls = 0;
+
+  const app = createServerApp({
+    trustProxyHops: 1,
+    aiGuides: reviewedGuides,
+    aiLimits: {
+      maxMessagesPerSession: 8,
+      maxMessagesPerIpPerDay: 2,
+      globalDailyBudgetUsd: 5.0,
+      estimatedCostPerCallUsd: 0.002,
+    },
+    consumeAiQuota: async ({ sessionId, ip, ipKey, limits }) => {
+      seenQuotaChecks.push({ ip, ipKey, sessionId });
+      const used = ipCounts.get(ipKey) ?? 0;
+      if (used >= limits.maxMessagesPerIpPerDay) {
+        return {
+          allowed: false,
+          reason: 'ip_daily',
+          remainingSessionMessages: limits.maxMessagesPerSession,
+          remainingIpDailyMessages: 0,
+          estimatedGlobalSpendUsd: Number((used * limits.estimatedCostPerCallUsd).toFixed(4)),
+          quotaConsumed: false,
+        };
+      }
+      ipCounts.set(ipKey, used + 1);
+      return {
+        allowed: true,
+        remainingSessionMessages: limits.maxMessagesPerSession - 1,
+        remainingIpDailyMessages: limits.maxMessagesPerIpPerDay - (used + 1),
+        estimatedGlobalSpendUsd: Number(((used + 1) * limits.estimatedCostPerCallUsd).toFixed(4)),
+        quotaConsumed: true,
+      };
+    },
+    generateReceptionistGuidance: async ({ selectedGuide, stepIndex, lang }) => {
+      modelCalls += 1;
+      const localized = selectedGuide.content[lang];
+      const step = localized.steps[stepIndex] ?? localized.steps[0];
+      return {
+        selectedGuideId: selectedGuide.id,
+        preDiagnosis: `Step guidance for ${localized.title}`,
+        stepExplanation: step.instruction,
+      };
+    },
+  });
+
+  // Verify Express app NEVER uses boolean `trust proxy = true`
+  assert.equal(app.get('trust proxy'), 1);
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    // Request 1: Attacker spoofs leftmost IP 1.1.1.1, real Cloud Run hop appends 203.0.113.50
+    const res1 = await fetch(`${baseUrl}/api/ai/receptionist`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-forwarded-for': '1.1.1.1, 203.0.113.50',
+      },
+      body: JSON.stringify({
+        sessionId: 'spoof-sess-1',
+        osType: 'Windows',
+        category: 'Problemas de Wi-Fi o red',
+        description: 'My Wi-Fi drops on Windows',
+        lang: 'en',
+      }),
+    });
+    assert.equal(res1.status, 200);
+    const json1 = (await res1.json()) as { source: string; quotaConsumed: boolean; lang: string };
+    assert.equal(json1.source, 'gemini');
+    assert.equal(json1.quotaConsumed, true);
+    assert.equal(json1.lang, 'en');
+
+    // Request 2: Attacker rotates leftmost spoofed IP to 9.9.9.9 & new sessionId, real client is still 203.0.113.50
+    const res2 = await fetch(`${baseUrl}/api/ai/receptionist`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-forwarded-for': '9.9.9.9, 203.0.113.50',
+      },
+      body: JSON.stringify({
+        sessionId: 'spoof-sess-2',
+        osType: 'Windows',
+        category: 'Problemas de Wi-Fi o red',
+        description: 'My Wi-Fi drops on Windows again',
+        lang: 'en',
+      }),
+    });
+    assert.equal(res2.status, 200);
+    const json2 = (await res2.json()) as { source: string; quotaConsumed: boolean };
+    assert.equal(json2.source, 'gemini');
+    assert.equal(json2.quotaConsumed, true);
+
+    // Request 3: Attacker rotates leftmost spoofed IP to 8.8.8.8 & new sessionId -> MUST be blocked under 203.0.113.50!
+    const res3 = await fetch(`${baseUrl}/api/ai/receptionist`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-forwarded-for': '8.8.8.8, 203.0.113.50',
+      },
+      body: JSON.stringify({
+        sessionId: 'spoof-sess-3',
+        osType: 'Windows',
+        category: 'Problemas de Wi-Fi o red',
+        description: 'Trying to bypass per-IP quota',
+        lang: 'en',
+      }),
+    });
+    assert.equal(res3.status, 200);
+    const json3 = (await res3.json()) as {
+      source: string;
+      limitReached: string;
+      fallbackMode: string;
+      preDiagnosis: string;
+      quotaConsumed: boolean;
+    };
+    assert.equal(json3.source, 'fallback');
+    assert.equal(json3.limitReached, 'ip_daily');
+    assert.equal(json3.fallbackMode, 'basic_prediagnosis');
+    assert.equal(json3.quotaConsumed, false);
+    assert.match(json3.preDiagnosis, /Basic pre-diagnosis/i);
+    assert.equal(modelCalls, 2, '3rd request with spoofed XFF prefix must be blocked before Gemini');
+
+    // Verify all 3 quota checks resolved to the EXACT SAME real IP `203.0.113.50` and identical hashed `ipKey`
+    assert.equal(seenQuotaChecks.length, 3);
+    assert.deepEqual(
+      seenQuotaChecks.map((c) => c.ip),
+      ['203.0.113.50', '203.0.113.50', '203.0.113.50']
+    );
+    assert.equal(new Set(seenQuotaChecks.map((c) => c.ipKey)).size, 1);
+    assert.notEqual(seenQuotaChecks[0]?.ipKey, '203.0.113.50', 'ipKey must be hashed, not raw IP');
+
+    // Request 4: Quick-reply `local_step` navigation even AFTER IP quota is exhausted must NOT invoke consumeAiQuota or Gemini
+    const localStepRes = await fetch(`${baseUrl}/api/ai/receptionist`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-forwarded-for': '4.4.4.4, 203.0.113.50',
+      },
+      body: JSON.stringify({
+        sessionId: 'spoof-sess-1',
+        osType: 'Windows',
+        category: 'Problemas de Wi-Fi o red',
+        description: 'Advance to step 2',
+        guideId: 'win-wifi-network-reset',
+        stepIndex: 1,
+        navigationMode: 'local_step',
+        lang: 'en',
+      }),
+    });
+    assert.equal(localStepRes.status, 200);
+    const localStepJson = (await localStepRes.json()) as {
+      source: string;
+      quotaConsumed: boolean;
+      activeStepIndex: number;
+    };
+    assert.equal(localStepJson.source, 'guide');
+    assert.equal(localStepJson.quotaConsumed, false);
+    assert.equal(localStepJson.activeStepIndex, 1);
+    assert.equal(seenQuotaChecks.length, 3, 'local_step must NEVER consume persistent quota');
+    assert.equal(modelCalls, 2, 'local_step must NEVER call Gemini');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+
+
 
 
 
