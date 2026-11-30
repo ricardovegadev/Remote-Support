@@ -3,15 +3,15 @@ type: constitution
 title: Remote Support 365 — Constitution
 description: The non-negotiable principles every rsc-sdd phase obeys.
 tags: [sdd, constitution]
-timestamp: 2026-11-30T15:18:00-05:00
+timestamp: 2026-11-30T16:50:00-05:00
 topic: sdd
-version: v1.0.0
+version: v1.0.1
 ---
 
 # Remote Support 365 — Constitution
 
-> Version: v1.0.0 · Ratified: 2026-11-30 · Last amended: 2026-11-30
-> The non-negotiable principles every rsc-sdd phase obeys. Canonical product/architecture context lives in `docs/egm/00_ELEPHANT_MEMORY.md` and `02-DOCS/wiki/index.md`.
+> Version: v1.0.1 · Ratified: 2026-11-30 · Last amended: 2026-11-30
+> The non-negotiable principles every rsc-sdd phase obeys. Canonical product/architecture context lives in `02-DOCS/wiki/index.md` and `src/config/pricing.ts`.
 
 ## 1. Stack canon
 
@@ -27,7 +27,7 @@ version: v1.0.0
 
 ## 3. Conventions
 
-7. Commercial & pricing boundaries: punctual on-demand tiers (`$15/$29/$39`), Pyme monthly plans (`$39/$79`), and SaaS plans (`$29/$49/$79`) remain strictly separated in UI, types (`src/types/support.ts`), and server validation (`server.ts`).
+7. Commercial & pricing boundaries: punctual on-demand time-session tiers (`$25/$40/$50` for 30/50/60 min in `src/config/pricing.ts`, with historical `$15/$29/$39` fallback), Pyme monthly plans (`$39/$79`), and SaaS plans (`$29/$49/$79`) remain strictly separated in UI, types (`src/types/support.ts`), and server validation (`server.ts` / `src/server/`).
 8. Commit messages: Conventional Commits (`feat(scope): ...`, `fix(scope): ...`, `chore(scope): ...`, `refactor(scope): ...`).
 
 ## 4. Branching & shipping
@@ -68,3 +68,4 @@ A change ships only when ALL hold:
 | Date | Version | Change | Why |
 |------|---------|--------|-----|
 | 2026-11-30 | v1.0.0 | Ratified initial constitution. | SDD baseline after harness bootstrap. |
+| 2026-11-30 | v1.0.1 | Updated Principle 7 to `$25/$40/$50` time-session tiers (`src/config/pricing.ts`) and pointed canonical context to `02-DOCS/wiki/`. | Reconciled against `docs/egm/` archival. |

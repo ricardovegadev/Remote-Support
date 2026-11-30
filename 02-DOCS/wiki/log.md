@@ -25,3 +25,9 @@ Append-only log of ingests, queries, and maintenance passes.
 
 - Synced `main` (`f2b60fd`), deleted obsolete `refactor/server-modularization-phase1..4` (local & remote).
 - Updated `02-DOCS/wiki/architecture/server-bff.md` with the modular `src/server/{core,services,routes}/` map and `server.ts` (`408` lines).
+
+## [2026-11-30] consolidate | migrate ADRs & archive docs/egm/
+
+- Migrated ADR-01..ADR-13 to `02-DOCS/wiki/architecture/adr-decisions.md` (reconciled with `src/config/pricing.ts`: `$25/$40/$50` and `55%/58%/60%`).
+- Amended `02-DOCS/wiki/sdd/constitution.md` (`v1.0.1`) Principle 7 to match current time-session pricing.
+- Archived `docs/egm/` (`00_ELEPHANT_MEMORY.md`, `01_DECISION_LOG.md`, `README.md`) pointing to `02-DOCS/wiki/`.

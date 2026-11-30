@@ -1,3 +1,6 @@
+> **[ARCHIVADO / OBSOLETO — 2026-11-30]**
+> Los ADRs vigentes (ADR-01 a ADR-13) fueron migrados y reconciliados con las tarifas actuales (`$25 / $40 / $50` y `55% / 58% / 60%`) en **`02-DOCS/wiki/architecture/adr-decisions.md`**. La fuente única de verdad del proyecto es **`02-DOCS/wiki/`**.
+
 # 01 · DECISION LOG (ADR) — Decisiones Arquitectónicas Inmutables
 
 > **Regla de Oro:** Ninguna iteración futura ni sesión asistida por IA puede revertir estas decisiones sin una aprobación explícita del propietario del producto y la creación de un nuevo ADR que sustituya al anterior.

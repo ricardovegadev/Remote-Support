@@ -1,3 +1,6 @@
+> **[ARCHIVADO / OBSOLETO — 2026-11-30]**
+> Este documento ha sido reemplazado por **`02-DOCS/wiki/`** como fuente única de verdad del proyecto (`02-DOCS/wiki/index.md`, `02-DOCS/wiki/sdd/constitution.md`, `02-DOCS/wiki/architecture/adr-decisions.md`) y `src/config/pricing.ts` para tarifas vigentes (`$25 / $40 / $50` y comisiones `55% / 58% / 60%`). Se conserva únicamente como referencia histórica.
+
 # 00 · ELEPHANT MEMORY — Verdad Única del Proyecto (Remote Support 365)
 
 > **Propósito:** Fuente canónica y persistente de arquitectura, diseño, catálogo comercial, integraciones y reglas legales de **Remote Support 365**. Debe consultarse antes de cualquier modificación y actualizarse al cierre de cada iteración.
