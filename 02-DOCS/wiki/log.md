@@ -20,3 +20,8 @@ Append-only log of ingests, queries, and maintenance passes.
 
 - Compiled `stack/frontend-vite.md`, `architecture/server-bff.md`, `database/supabase-rls.md`, and `payments/stripe-paypal.md` from current `origin/main` (`7901194`) sources.
 - Updated `02-DOCS/wiki/index.md`.
+
+## [2026-11-30] docs | update server-bff.md after modularization merge
+
+- Synced `main` (`f2b60fd`), deleted obsolete `refactor/server-modularization-phase1..4` (local & remote).
+- Updated `02-DOCS/wiki/architecture/server-bff.md` with the modular `src/server/{core,services,routes}/` map and `server.ts` (`408` lines).
