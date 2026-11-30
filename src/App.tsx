@@ -3065,6 +3065,23 @@ export default function App() {
                     return updated;
                   });
                 }}
+                onRetriedTicketCreated={(newTicket) => {
+                  supportAdapter.saveRoomToken(
+                    newTicket.ticket_code,
+                    newTicket.client_session_token
+                  );
+                  setTickets((prev) => {
+                    const updated = sortTicketsDeterministically([newTicket, ...prev]);
+                    supportAdapter.saveTickets(updated);
+                    return updated;
+                  });
+                  navigateToRoute(
+                    `/sesion/${newTicket.ticket_code}`,
+                    'connection_room',
+                    newTicket.ticket_code
+                  );
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
               />
             </Suspense>
           ) : (
