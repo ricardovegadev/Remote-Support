@@ -1,0 +1,281 @@
+{
+  "skills": {
+    "analyze": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\analyze"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\analyze"
+    },
+    "asdd": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\asdd"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\asdd"
+    },
+    "automation-strategy": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\automation-strategy"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\automation-strategy"
+    },
+    "clarify": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\clarify"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\clarify"
+    },
+    "connect-tool": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\connect-tool"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\connect-tool"
+    },
+    "constitution": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\constitution"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\constitution"
+    },
+    "debug": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\debug"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\debug"
+    },
+    "decision-challenge": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\decision-challenge"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\decision-challenge"
+    },
+    "deprecation": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\deprecation"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\deprecation"
+    },
+    "design": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\design"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\design"
+    },
+    "fable-operator": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\fable-operator"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\fable-operator"
+    },
+    "ftd": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\ftd"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\ftd"
+    },
+    "harness": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\harness"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\harness"
+    },
+    "idea-refinement": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\idea-refinement"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\idea-refinement"
+    },
+    "implement": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\implement"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\implement"
+    },
+    "init": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\init"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\init"
+    },
+    "orient": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\orient"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\orient"
+    },
+    "parallel": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\parallel"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\parallel"
+    },
+    "plan": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\plan"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\plan"
+    },
+    "react": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\react"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\react"
+    },
+    "review": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\review"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\review"
+    },
+    "sdd-init": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\sdd-init"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\sdd-init"
+    },
+    "security-audit": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\security-audit"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\security-audit"
+    },
+    "ship": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\ship"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\ship"
+    },
+    "simplify-code": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\simplify-code"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\simplify-code"
+    },
+    "source-grounded-development": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\source-grounded-development"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\source-grounded-development"
+    },
+    "specify": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\specify"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\specify"
+    },
+    "suggest": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\suggest"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\suggest"
+    },
+    "tasks": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\tasks"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\tasks"
+    },
+    "tidy": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\tidy"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\tidy"
+    },
+    "unslop": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\unslop"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\unslop"
+    },
+    "ux": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\ux"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\ux"
+    },
+    "verify": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\verify"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\verify"
+    },
+    "worktrees": {
+      "files": [
+        "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.antigravity\\rsc\\worktrees"
+      ],
+      "base": "C:\\Users\\VENTAS\\OneDrive\\Developer\\Antigravity\\Remote_Support\\Remote-Support\\.rsc\\skills\\worktrees"
+    }
+  },
+  "agents": [],
+  "agentCollisions": [],
+  "agentsKept": [],
+  "explicitAgents": [],
+  "memory": {
+    "mode": "unsupported",
+    "reason": "no-local-lifecycle",
+    "paths": []
+  },
+  "update": {
+    "mode": "agent"
+  },
+  "knowledge": {
+    "mode": "unsupported",
+    "reason": null,
+    "paths": []
+  },
+  "gitPermissions": {
+    "mode": "unsupported",
+    "path": null
+  },
+  "policy": {
+    "baseAgents": true,
+    "alwaysOn": true,
+    "codeHooks": true,
+    "dangerGuard": true,
+    "laneGate": true,
+    "gitmojiGuard": false,
+    "memory": true,
+    "context7": false
+  },
+  "commands": [],
+  "commandCollisions": [],
+  "version": "4.2.1",
+  "ignoreEntriesAdded": [
+    ".antigravity/rsc/.rsc-state.json",
+    ".antigravity/rsc/analyze",
+    ".antigravity/rsc/asdd",
+    ".antigravity/rsc/automation-strategy",
+    ".antigravity/rsc/clarify",
+    ".antigravity/rsc/connect-tool",
+    ".antigravity/rsc/constitution",
+    ".antigravity/rsc/debug",
+    ".antigravity/rsc/decision-challenge",
+    ".antigravity/rsc/deprecation",
+    ".antigravity/rsc/design",
+    ".antigravity/rsc/fable-operator",
+    ".antigravity/rsc/ftd",
+    ".antigravity/rsc/harness",
+    ".antigravity/rsc/idea-refinement",
+    ".antigravity/rsc/implement",
+    ".antigravity/rsc/init",
+    ".antigravity/rsc/orient",
+    ".antigravity/rsc/parallel",
+    ".antigravity/rsc/plan",
+    ".antigravity/rsc/react",
+    ".antigravity/rsc/review",
+    ".antigravity/rsc/sdd-init",
+    ".antigravity/rsc/security-audit",
+    ".antigravity/rsc/ship",
+    ".antigravity/rsc/simplify-code",
+    ".antigravity/rsc/source-grounded-development",
+    ".antigravity/rsc/specify",
+    ".antigravity/rsc/suggest",
+    ".antigravity/rsc/tasks",
+    ".antigravity/rsc/tidy",
+    ".antigravity/rsc/unslop",
+    ".antigravity/rsc/ux",
+    ".antigravity/rsc/verify",
+    ".antigravity/rsc/worktrees",
+    ".rsc",
+    ".worktrees"
+  ]
+}

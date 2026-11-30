@@ -6,3 +6,5 @@ coverage/
 *.log
 .env*
 !.env.support
+!.env.example
+02-DOCS/audits/*.html
