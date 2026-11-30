@@ -8,3 +8,10 @@ Append-only log of ingests, queries, and maintenance passes.
 - Created `01-TOOLS/` with `_TEMPLATE`, `STRIPE`, `GOOGLE_AI`, and `SUPABASE`.
 - Initialized `02-DOCS/inbox/`, `02-DOCS/raw/`, `02-DOCS/wiki/index.md`, `02-DOCS/wiki/gaps.md`, and `02-DOCS/wiki/operations/tooling-overview.md`.
 - Logged decision in `02-DOCS/wiki/harness/decisions.md`.
+
+## [2026-11-30] sdd-init + constitution | SDD calibrated and v1.0.0 ratified
+
+- Refreshed `.rsc/skill-registry.md` (273 skills).
+- Created `02-DOCS/wiki/sdd/config.yaml` (stack, `npm`, `tsx --test`, `npm run lint/test/build`).
+- Ratified `02-DOCS/wiki/sdd/constitution.md` (`v1.0.0`) and created root `REVIEW.md`.
+- Updated `02-DOCS/wiki/index.md` and marked SDD gap `[FILLED 2026-11-30]` in `02-DOCS/wiki/gaps.md`.

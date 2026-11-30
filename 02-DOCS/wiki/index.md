@@ -18,7 +18,8 @@ Spec-Driven Development configuration and non-negotiables.
 
 | Article | Summary | Updated | Score |
 |---------|---------|---------|-------|
-| [Constitution](sdd/constitution.md) | Project non-negotiables (pending `constitution` phase) | 2026-11-30 | 0.2 |
+| [Constitution](sdd/constitution.md) | Project non-negotiables (`v1.0.0`, ratified) | 2026-11-30 | 1.0 |
+| [SDD Config](sdd/config.yaml) | Calibrated stack, test runners, and review budget | 2026-11-30 | 1.0 |
 
 ## operations
 
