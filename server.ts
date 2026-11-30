@@ -5,10 +5,58 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { GoogleGenAI } from '@google/genai';
 import type Stripe from 'stripe';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  buildRequireOperatorAuth,
+  requireAdminOrOwnerRole,
+  resolveOperatorFromRequest,
+} from './src/server/core/auth.ts';
+import {
+  createPublicTicketCode,
+  extractRoomToken,
+  getPaymentMode,
+  getSupabaseAdmin,
+  hasConfiguredSupabaseServer,
+  HOST,
+  INITIAL_SERVER_BUSINESS_CONFIG,
+  isAdultBirthDate,
+  isLocalSandboxOnly,
+  isProduction,
+  isSandboxPaymentsEnabled,
+  isValidTicketCode,
+  isValidUuid,
+  parseCliArg,
+  PORT,
+  PUBLIC_CATEGORIES,
+  PUBLIC_OPERATING_SYSTEMS,
+  PUBLIC_ORGANIZATION_ID,
+  PUBLIC_SERVICE_TIERS,
+  safeTokenEquals,
+  SANDBOX_PAYPAL_WEBHOOK_SECRET,
+  SANDBOX_STRIPE_WEBHOOK_SECRET,
+  type OperatorAuthedRequest,
+  type ServerAppDeps,
+  type ServerOperatorRole,
+} from './src/server/core/config.ts';
+import {
+  createRateLimiter,
+  hashClientIpKey,
+  resolveTrustedClientIp,
+} from './src/server/core/rateLimit.ts';
+import {
+  formatServerUptime,
+  pushServerTelemetry,
+  recordHttpSample,
+  serverHttpMetrics,
+  serverStartTimeMs,
+  serverTelemetryEvents,
+  serverTelemetryMetrics,
+  type ServerTelemetryEvent,
+} from './src/server/core/telemetry.ts';
+export type { ServerAppDeps };
 import {
   isGmailConfigured,
   sendClientTicketCreatedEmail,
@@ -104,424 +152,6 @@ import type {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-
-function parseCliArg(flag: string): string | null {
-  const args = process.argv.slice(2);
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (arg === flag && args[i + 1]) return args[i + 1];
-    if (arg.startsWith(`${flag}=`)) return arg.slice(flag.length + 1);
-  }
-  return null;
-}
-
-const isProduction = process.env.NODE_ENV === 'production';
-const cliPortRaw = parseCliArg('--port');
-const cliPort = cliPortRaw ? Number(cliPortRaw) : NaN;
-const envPort = process.env.PORT ? Number(process.env.PORT) : NaN;
-const PORT =
-  Number.isFinite(cliPort) && cliPort > 0
-    ? cliPort
-    : isProduction && Number.isFinite(envPort) && envPort > 0
-      ? envPort
-      : 3000;
-const HOST = parseCliArg('--host') || '0.0.0.0';
-function getPaymentMode(): string {
-  return process.env.PAYMENTS_MODE?.trim().toLowerCase() ?? 'live';
-}
-
-function isSandboxPaymentsEnabled(): boolean {
-  return !isProduction && getPaymentMode() === 'sandbox';
-}
-
-let adminSupabase: SupabaseClient | null | undefined;
-function getSupabaseAdmin(): SupabaseClient | null {
-  if (adminSupabase !== undefined) return adminSupabase;
-  const url = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (
-    !url || !serviceKey || url.includes('YOUR_PROJECT_ID') ||
-    serviceKey.includes('YOUR_')
-  ) {
-    adminSupabase = null;
-    return null;
-  }
-  adminSupabase = createClient(url, serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  return adminSupabase;
-}
-
-function hasConfiguredSupabaseServer(): boolean {
-  const url = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  return Boolean(url && !url.includes('YOUR_PROJECT_ID') && serviceKey && !serviceKey.includes('YOUR_'));
-}
-
-function isLocalSandboxOnly(): boolean {
-  const url = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
-  const hasPublicUrl = Boolean(url && !url.includes('YOUR_PROJECT_ID'));
-  return isSandboxPaymentsEnabled() && !hasPublicUrl;
-}
-
-function isValidTicketCode(value: unknown): value is string {
-  return typeof value === 'string' && /^RS-[A-Z0-9]{4,12}$/i.test(value.trim());
-}
-
-function isValidUuid(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value.trim())
-  );
-}
-
-function safeTokenEquals(provided: unknown, expected: string | null | undefined): boolean {
-  if (typeof provided !== 'string' || typeof expected !== 'string') return false;
-  const a = Buffer.from(provided.trim(), 'utf8');
-  const b = Buffer.from(expected.trim(), 'utf8');
-  if (a.length === 0 || a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
-}
-
-function extractRoomToken(req: express.Request): string {
-  const headerToken = req.headers['x-ticket-token'];
-  if (typeof headerToken === 'string' && headerToken.trim()) {
-    return headerToken.trim();
-  }
-  const bodyToken = req.body?.sessionToken;
-  if (typeof bodyToken === 'string' && bodyToken.trim()) {
-    return bodyToken.trim();
-  }
-  return '';
-}
-
-type ServerOperatorRole = 'owner' | 'admin' | 'supervisor' | 'technician';
-
-interface ServerTelemetryEvent {
-  id: string;
-  category: 'ai' | 'rustdesk' | 'payment' | 'rbac' | 'system';
-  name: string;
-  status: 'ok' | 'warn' | 'error';
-  latencyMs?: number;
-  metadata?: Record<string, string | number | boolean>;
-  createdAt: string;
-}
-
-const serverStartTimeMs = Date.now();
-const serverTelemetryEvents: ServerTelemetryEvent[] = [];
-const serverTelemetryMetrics = {
-  totalRequestsTracked: 0,
-  aiRequestsCount: 0,
-  aiFallbackCount: 0,
-  aiTotalLatencyMs: 0,
-  rustdeskDownloadCount: 0,
-  paymentIntentsCount: 0,
-  rbacDeniedCount: 0,
-};
-
-const HTTP_LATENCY_BUFFER_LIMIT = 200;
-const serverHttpMetrics = {
-  totalRequests: 0,
-  errors4xx: 0,
-  errors5xx: 0,
-  latenciesMs: [] as number[],
-};
-
-function recordHttpSample(statusCode: number, durationMs: number): void {
-  serverHttpMetrics.totalRequests += 1;
-  if (statusCode >= 400 && statusCode < 500) {
-    serverHttpMetrics.errors4xx += 1;
-  } else if (statusCode >= 500) {
-    serverHttpMetrics.errors5xx += 1;
-  }
-  const safeLatency = Number.isFinite(durationMs) && durationMs >= 0 ? Math.round(durationMs * 10) / 10 : 0;
-  serverHttpMetrics.latenciesMs.push(safeLatency);
-  if (serverHttpMetrics.latenciesMs.length > HTTP_LATENCY_BUFFER_LIMIT) {
-    serverHttpMetrics.latenciesMs.shift();
-  }
-}
-
-function formatServerUptime(seconds: number): string {
-  const safe = Math.max(0, Math.floor(seconds));
-  const days = Math.floor(safe / 86400);
-  const hours = Math.floor((safe % 86400) / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  const secs = safe % 60;
-  if (days > 0) return `${days}d ${hours}h ${mins}m`;
-  if (hours > 0) return `${hours}h ${mins}m ${secs}s`;
-  return `${mins}m ${secs}s`;
-}
-
-function pushServerTelemetry(
-  event: Omit<ServerTelemetryEvent, 'id' | 'createdAt'>
-): void {
-  serverTelemetryMetrics.totalRequestsTracked += 1;
-  const full: ServerTelemetryEvent = {
-    ...event,
-    id: randomUUID(),
-    createdAt: new Date().toISOString(),
-  };
-  serverTelemetryEvents.unshift(full);
-  if (serverTelemetryEvents.length > 100) {
-    serverTelemetryEvents.length = 100;
-  }
-}
-
-type OperatorAuthedRequest = express.Request & {
-  operator?: {
-    userId: string;
-    role: ServerOperatorRole;
-  };
-};
-
-export interface ServerAppDeps {
-  verifyOperatorToken?: (
-    token: string,
-    orgId?: string
-  ) => Promise<{ userId: string; role: ServerOperatorRole } | null>;
-  /** Número explícito de saltos de proxy confiables para pruebas/Cloud Run (nunca booleano) */
-  trustProxyHops?: number;
-  /** Solo inyección controlada para pruebas automatizadas de Fase 2 */
-  aiGuides?: readonly SafeTroubleshootingGuide[];
-  aiLimits?: AiFreeLimitsConfig;
-  aiNowFn?: () => number;
-  /** Inyección controlada para probar consumo atómico de cuota (Supabase RPC) */
-  consumeAiQuota?: (params: {
-    sessionId: string;
-    ip: string;
-    ipKey: string;
-    limits: AiFreeLimitsConfig;
-  }) => Promise<AiUsageCheckResult>;
-  generateReceptionistGuidance?: (args: {
-    approvedGuides: SafeTroubleshootingGuide[];
-    selectedGuide: SafeTroubleshootingGuide;
-    stepIndex: number;
-    osType: string;
-    description: string;
-    lang: SupportedLanguage;
-  }) => Promise<{
-    selectedGuideId: string | null;
-    preDiagnosis: string;
-    stepExplanation: string;
-  } | null>;
-}
-
-const SANDBOX_STRIPE_WEBHOOK_SECRET = `whsec_sandbox_${randomBytes(16).toString('hex')}`;
-const SANDBOX_PAYPAL_WEBHOOK_SECRET = randomBytes(24).toString('hex');
-
-async function resolveOperatorFromRequest(
-  req: express.Request,
-  deps?: ServerAppDeps
-): Promise<
-  | { ok: true; operator: { userId: string; role: ServerOperatorRole } }
-  | { ok: false; status: number; error: string }
-> {
-  const authHeader = req.headers.authorization;
-  const bearerToken =
-    typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')
-      ? authHeader.slice(7).trim()
-      : '';
-  if (!bearerToken) {
-    return {
-      ok: false,
-      status: 401,
-      error: 'Autenticación de operador requerida.',
-    };
-  }
-
-  const orgIdRaw = req.body?.organizationId;
-  if (deps?.verifyOperatorToken) {
-    try {
-      const verified = await deps.verifyOperatorToken(
-        bearerToken,
-        isValidUuid(orgIdRaw) ? orgIdRaw.trim() : undefined
-      );
-      if (!verified) {
-        serverTelemetryMetrics.rbacDeniedCount += 1;
-        pushServerTelemetry({
-          category: 'rbac',
-          name: 'operator_auth_denied',
-          status: 'warn',
-          metadata: { path: req.path },
-        });
-        return {
-          ok: false,
-          status: 403,
-          error: 'Permisos de operador requeridos para esta herramienta.',
-        };
-      }
-      return { ok: true, operator: verified };
-    } catch {
-      return {
-        ok: false,
-        status: 401,
-        error: 'Sesión de operador inválida o expirada.',
-      };
-    }
-  }
-
-  const supabase = getSupabaseAdmin();
-  if (!supabase) {
-    return {
-      ok: false,
-      status: 503,
-      error: 'La autenticación de operadores no está configurada en el servidor.',
-    };
-  }
-
-  try {
-    const { data: userData, error: userError } = await supabase.auth.getUser(bearerToken);
-    const userId = userData?.user?.id;
-    if (userError || !userId) {
-      return {
-        ok: false,
-        status: 401,
-        error: 'Sesión de operador inválida o expirada.',
-      };
-    }
-
-    let memberQuery = supabase
-      .from('organization_members')
-      .select('id, role, status')
-      .eq('user_id', userId)
-      .in('role', ['owner', 'admin', 'supervisor', 'technician']);
-
-    if (isValidUuid(orgIdRaw)) {
-      memberQuery = memberQuery.eq('organization_id', orgIdRaw.trim());
-    }
-
-    const { data: memberships } = await memberQuery.limit(5);
-    if (memberships && memberships.length > 0) {
-      const activeMembership = memberships.find((m) => m.status === 'active');
-      if (!activeMembership) {
-        serverTelemetryMetrics.rbacDeniedCount += 1;
-        pushServerTelemetry({
-          category: 'rbac',
-          name: 'operator_suspended_denied',
-          status: 'warn',
-          metadata: { path: req.path },
-        });
-        return {
-          ok: false,
-          status: 403,
-          error: 'Tu acceso de operador está suspendido.',
-        };
-      }
-      const memberRole = activeMembership.role as ServerOperatorRole;
-      return {
-        ok: true,
-        operator: {
-          userId,
-          role:
-            memberRole === 'owner' ||
-            memberRole === 'admin' ||
-            memberRole === 'supervisor'
-              ? memberRole
-              : 'technician',
-        },
-      };
-    }
-
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', userId)
-      .maybeSingle();
-
-    if (profile?.role === 'admin') {
-      return { ok: true, operator: { userId, role: 'owner' } };
-    }
-
-    serverTelemetryMetrics.rbacDeniedCount += 1;
-    pushServerTelemetry({
-      category: 'rbac',
-      name: 'operator_auth_denied',
-      status: 'warn',
-      metadata: { path: req.path },
-    });
-    return {
-      ok: false,
-      status: 403,
-      error: 'Permisos de operador requeridos para esta herramienta.',
-    };
-  } catch {
-    return {
-      ok: false,
-      status: 503,
-      error: 'No se pudo validar la sesión de operador.',
-    };
-  }
-}
-
-function buildRequireOperatorAuth(deps?: ServerAppDeps) {
-  return async (
-    req: express.Request,
-    res: express.Response,
-    next: express.NextFunction
-  ): Promise<void> => {
-    const authResult = await resolveOperatorFromRequest(req, deps);
-    if (!authResult.ok) {
-      res.status(authResult.status).json({
-        success: false,
-        error: authResult.error,
-      });
-      return;
-    }
-    (req as OperatorAuthedRequest).operator = authResult.operator;
-    next();
-  };
-}
-
-function requireAdminOrOwnerRole(
-  req: express.Request,
-  res: express.Response,
-  next: express.NextFunction
-): void {
-  const role = (req as OperatorAuthedRequest).operator?.role;
-  if (role === 'owner' || role === 'admin') {
-    next();
-    return;
-  }
-  serverTelemetryMetrics.rbacDeniedCount += 1;
-  pushServerTelemetry({
-    category: 'rbac',
-    name: 'admin_role_denied',
-    status: 'warn',
-    metadata: { path: req.path, role: role ?? 'unknown' },
-  });
-  res.status(403).json({
-    success: false,
-    error: 'Gobierno RBAC: se requiere rol Owner o Admin para esta acción.',
-  });
-}
-
-const PUBLIC_ORGANIZATION_ID = '00000000-0000-4000-8000-000000000001';
-const INITIAL_SERVER_BUSINESS_CONFIG = buildServerBusinessConfig();
-const PUBLIC_SERVICE_TIERS = new Set<string>([
-  ...INITIAL_SERVER_BUSINESS_CONFIG.serviceTiers.map((t) => t.id),
-  ...INITIAL_SERVER_BUSINESS_CONFIG.pymePlans.map((p) => p.serviceTier),
-]);
-const PUBLIC_OPERATING_SYSTEMS = new Set(['Windows', 'Mac', 'Linux', 'Mobile']);
-const PUBLIC_CATEGORIES = new Set([
-  'Windows lento o bajo rendimiento', 'Aplicaciones que no arrancan',
-  'Pantallazos azules (BSOD)', 'Problemas de Wi-Fi o red',
-  'Errores de Microsoft 365 y Outlook', 'Configuración de impresoras',
-  'Eliminación de malware y virus', 'Recuperación de archivos',
-  'Actualizaciones de Windows', 'VPN y acceso remoto',
-  'Impresoras', 'Correo/Office', 'Sistema Operativo/Lentitud', 'Redes/Wi-Fi', 'Otro',
-]);
-
-function isAdultBirthDate(value: string): boolean {
-  const birthDate = new Date(`${value}T00:00:00.000Z`);
-  if (Number.isNaN(birthDate.valueOf()) || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const today = new Date();
-  const threshold = new Date(Date.UTC(today.getUTCFullYear() - 18, today.getUTCMonth(), today.getUTCDate()));
-  return birthDate <= threshold;
-}
-
-function createPublicTicketCode(): string {
-  return `RS-${randomBytes(5).toString('hex').toUpperCase()}`;
-}
 
 type PayableTicket = {
   id: string;
@@ -922,40 +552,6 @@ async function markTicketPaid(
     console.error('[payments] upsert ledger error:', paymentErr.message);
   }
   return true;
-}
-
-function resolveTrustedClientIp(req: express.Request): string {
-  // Usa exclusivamente req.ip resuelto por Express con `trust proxy` numérico explícito
-  // (ej. 1 salto en Google Cloud Run). NUNCA leer X-Forwarded-For.split(',')[0] porque es falsificable.
-  return normalizeClientIp(req.ip);
-}
-
-function hashClientIpKey(clientIp: string): string {
-  return createHash('sha256').update(`rs365-ai-ip:${clientIp}`).digest('hex').slice(0, 40);
-}
-
-function createRateLimiter(maxRequests: number, windowMs: number) {
-  const windows = new Map<string, { count: number; resetAt: number }>();
-  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    const now = Date.now();
-    const key = resolveTrustedClientIp(req);
-    let bucket = windows.get(key);
-    if (!bucket || now >= bucket.resetAt) {
-      bucket = { count: 0, resetAt: now + windowMs };
-      windows.set(key, bucket);
-    }
-    bucket.count += 1;
-    if (bucket.count > maxRequests) {
-      res.status(429).json({ error: 'Demasiadas solicitudes. Inténtalo más tarde.' });
-      return;
-    }
-    if (windows.size > 5_000) {
-      for (const [activeKey, activeBucket] of windows) {
-        if (now >= activeBucket.resetAt) windows.delete(activeKey);
-      }
-    }
-    next();
-  };
 }
 
 type GeminiHealthStatus = 'ready' | 'unconfigured' | 'invalid_key';
