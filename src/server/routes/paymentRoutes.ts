@@ -29,6 +29,7 @@ import {
   normalizeSecret,
 } from '../services/paymentService.ts';
 import { notifyCompatibleTechnicians } from '../services/dispatchService.ts';
+import { recordClientNoShow } from '../services/closureNoShowService.ts';
 import {
   calculateServerNetPayout,
   estimateServerGatewayFeeUsd,
@@ -1383,6 +1384,18 @@ export function createPaymentRouter({
             stored.resolution_outcome = resolutionOutcome;
             stored.auto_capture_at = null;
           }
+        }
+
+        if (ticket && resolutionOutcome === 'client_absent') {
+          await recordClientNoShow({
+            ticket,
+            actorUserId: null,
+            reason:
+              typeof req.body?.reason === 'string'
+                ? req.body.reason
+                : 'Anulación por inasistencia del cliente (client_absent).',
+            nowIso,
+          });
         }
 
         res.json({
