@@ -15,6 +15,11 @@ import {
   sendTechnicianRejectedEmail,
 } from './src/server/gmailService.ts';
 import { evaluateTechnicianAssessment } from './src/server/techAssessmentKey.ts';
+import {
+  recordPaymentLedgerEntry,
+  updatePaymentLedgerStatus,
+  type PaymentProvider,
+} from './src/server/paymentsLedger.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -318,6 +323,8 @@ function createPublicTicketCode(): string {
 
 type PayableTicket = {
   id: string;
+  organization_id: string;
+  assigned_technician_id: string | null;
   ticket_code: string;
   client_email: string;
   client_session_token: string;
@@ -334,7 +341,7 @@ async function loadPayableTicket(ticketCode: string): Promise<PayableTicket | nu
   if (!supabase) return null;
   const { data, error } = await supabase
     .from('tickets')
-    .select('id,ticket_code,client_email,client_session_token,service_tier,billing_mode,payment_status,status,payment_reference,stripe_subscription_id')
+    .select('id,organization_id,assigned_technician_id,ticket_code,client_email,client_session_token,service_tier,billing_mode,payment_status,status,payment_reference,stripe_subscription_id')
     .eq('ticket_code', ticketCode)
     .maybeSingle();
   if (error) throw new Error('No se pudo validar el ticket en el servidor.');
@@ -365,12 +372,26 @@ function getAuthoritativePrice(
 async function markTicketPaid(
   ticket: PayableTicket,
   paymentReference: string,
-  stripeSubscriptionId: string | null = null
+  stripeSubscriptionId: string | null = null,
+  provider: PaymentProvider = 'stripe',
+  amountUsd: number | null = null
 ): Promise<boolean> {
   const supabase = getSupabaseAdmin();
   if (!supabase) return false;
+  const resolvedAmount = amountUsd ?? getAuthoritativePrice(ticket) ?? 0;
   if (ticket.payment_status === 'paid') {
-    return ticket.payment_reference === paymentReference;
+    if (ticket.payment_reference === paymentReference) {
+      await recordPaymentLedgerEntry(supabase, {
+        organizationId: ticket.organization_id,
+        ticketId: ticket.id,
+        technicianId: ticket.assigned_technician_id,
+        provider,
+        providerReference: paymentReference,
+        amountUsd: resolvedAmount,
+      });
+      return true;
+    }
+    return false;
   }
   if (ticket.payment_status !== 'pending' || ticket.status === 'resolved') return false;
   const nextStatus = ticket.status === 'in_progress' ? 'in_progress' : 'ready_to_connect';
@@ -388,14 +409,37 @@ async function markTicketPaid(
     .eq('payment_status', 'pending')
     .select('id')
     .maybeSingle();
-  if (!error && data) return true;
+  if (!error && data) {
+    await recordPaymentLedgerEntry(supabase, {
+      organizationId: ticket.organization_id,
+      ticketId: ticket.id,
+      technicianId: ticket.assigned_technician_id,
+      provider,
+      providerReference: paymentReference,
+      amountUsd: resolvedAmount,
+    });
+    return true;
+  }
   const { data: current } = await supabase
     .from('tickets')
     .select('payment_status,payment_reference')
     .eq('id', ticket.id)
     .maybeSingle();
-  return current?.payment_status === 'paid' &&
-    current.payment_reference === paymentReference;
+  if (
+    current?.payment_status === 'paid' &&
+    current.payment_reference === paymentReference
+  ) {
+    await recordPaymentLedgerEntry(supabase, {
+      organizationId: ticket.organization_id,
+      ticketId: ticket.id,
+      technicianId: ticket.assigned_technician_id,
+      provider,
+      providerReference: paymentReference,
+      amountUsd: resolvedAmount,
+    });
+    return true;
+  }
+  return false;
 }
 
 function createRateLimiter(maxRequests: number, windowMs: number) {
@@ -1149,6 +1193,13 @@ async function startServer() {
         if (updateErr) {
           res.status(500).json({ success: false, error: 'No se pudo guardar la calificación.' });
           return;
+        }
+
+        if (disputeReason) {
+          await updatePaymentLedgerStatus(supabase, {
+            status: 'disputed',
+            ticketId,
+          });
         }
 
         const { error: auditErr } = await supabase.from('audit_logs').insert({
@@ -1950,7 +2001,13 @@ async function startServer() {
           res.status(400).json({ received: false, error: 'Los datos de pago no coinciden con el ticket esperado.' });
           return;
         }
-        const updated = await markTicketPaid(ticket, session.id, subscriptionId);
+        const updated = await markTicketPaid(
+          ticket,
+          session.id,
+          subscriptionId,
+          'stripe',
+          expectedAmount
+        );
         if (!updated) {
           res.status(409).json({ received: false, error: 'No se pudo guardar el pago verificado.' });
           return;
@@ -2032,6 +2089,11 @@ async function startServer() {
               res.status(503).json({ received: false, error: 'No se pudo sincronizar el reembolso del ticket.' });
               return;
             }
+            await updatePaymentLedgerStatus(supabase, {
+              status: 'refunded',
+              provider: 'stripe',
+              providerReference: sessionId,
+            });
           } else if (isValidTicketCode(ticketCode)) {
             const { error } = await supabase
               .from('tickets')
@@ -2041,6 +2103,10 @@ async function startServer() {
               res.status(503).json({ received: false, error: 'No se pudo sincronizar el reembolso del ticket.' });
               return;
             }
+            await updatePaymentLedgerStatus(supabase, {
+              status: 'refunded',
+              ticketCode,
+            });
           }
         }
       }
@@ -2234,7 +2300,13 @@ async function startServer() {
         res.status(402).json({ success: false, verified: false, error: 'El pago no coincide con el ticket o el importe esperado.' });
         return;
       }
-      const updated = await markTicketPaid(ticket, session.id, subscriptionId);
+      const updated = await markTicketPaid(
+        ticket,
+        session.id,
+        subscriptionId,
+        'stripe',
+        expectedAmount
+      );
       if (!updated) {
         res.status(409).json({ success: false, verified: false, error: 'El ticket ya está pagado con otra transacción o no se pudo guardar el pago.' });
         return;
@@ -2500,7 +2572,13 @@ async function startServer() {
         res.status(402).json({ success: false, verified: false, error: 'La captura no coincide con el importe esperado.' });
         return;
       }
-      const updated = await markTicketPaid(ticket, orderId);
+      const updated = await markTicketPaid(
+        ticket,
+        orderId,
+        null,
+        'paypal',
+        expectedAmount
+      );
       if (!updated) {
         res.status(409).json({ success: false, verified: false, error: 'El ticket ya está pagado con otra transacción o no se pudo guardar el pago.' });
         return;
