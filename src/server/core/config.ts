@@ -126,6 +126,23 @@ export interface ServerAppDeps {
     email?: string;
     audience?: string;
   }>;
+  /** Inyección controlada para pruebas de despacho atómico (ADR-08) */
+  dispatchTechnicians?: Array<{
+    userId: string;
+    email: string;
+    fullName?: string;
+    availabilityStatus: string;
+    acceptingRequests: boolean;
+    specialties: string[];
+  }>;
+  onDispatchEmailSent?: (event: {
+    kind: 'initial' | 'reminder' | 'expired_client';
+    to: string;
+    ticketCode: string;
+    subject: string;
+    text: string;
+  }) => void;
+  dispatchNowFn?: () => number;
   /** Número explícito de saltos de proxy confiables para pruebas/Cloud Run (nunca booleano) */
   trustProxyHops?: number;
   /** Solo inyección controlada para pruebas automatizadas de Fase 2 */
