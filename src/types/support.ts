@@ -326,6 +326,8 @@ export interface UnassignedPoolTicket {
   status: TicketStatus;
   payment_status: PaymentStatus;
   created_at: string;
+  client_no_show_count?: number;
+  is_repeat_no_show?: boolean;
 }
 
 export interface SupportTicket {
@@ -401,6 +403,16 @@ export interface SupportTicket {
   dispatch_reminder_sent_at?: string | null;
   dispatch_expired_at?: string | null;
   retried_from_ticket_id?: string | null;
+  client_first_heartbeat_at?: string | null;
+  client_last_heartbeat_at?: string | null;
+  technician_first_heartbeat_at?: string | null;
+  technician_last_heartbeat_at?: string | null;
+  closure_evidence_verified_at?: string | null;
+  no_show_marked_at?: string | null;
+  no_show_marked_by?: string | null;
+  no_show_reason?: string | null;
+  client_no_show_count?: number;
+  is_repeat_no_show?: boolean;
 }
 
 export interface UserAccountProfile {

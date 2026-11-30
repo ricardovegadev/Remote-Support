@@ -2065,6 +2065,8 @@ export function projectUnassignedPoolTicket(
     | 'assigned_technician_id'
     | 'anonymized_at'
     | 'created_at'
+    | 'client_no_show_count'
+    | 'is_repeat_no_show'
   >
 ): UnassignedPoolTicket | null {
   if (
@@ -2090,6 +2092,8 @@ export function projectUnassignedPoolTicket(
     status: ticket.status,
     payment_status: ticket.payment_status,
     created_at: ticket.created_at,
+    client_no_show_count: ticket.client_no_show_count ?? 0,
+    is_repeat_no_show: Boolean(ticket.is_repeat_no_show),
   };
 }
 
@@ -2142,6 +2146,129 @@ export function hydrateRedactedPoolTicket(
     claimed_at: null,
     resolved_at: null,
     created_at: poolRow.created_at,
+    client_no_show_count: poolRow.client_no_show_count ?? 0,
+    is_repeat_no_show: Boolean(poolRow.is_repeat_no_show),
+  };
+}
+
+export type ClosureMissingReason =
+  | 'client_authorization_missing'
+  | 'technician_start_missing'
+  | 'mutual_heartbeat_missing'
+  | 'insufficient_presence_duration';
+
+export interface ClosureEvidenceInput {
+  consent_accepted?: boolean | null;
+  payment_status?: PaymentStatus | string | null;
+  assigned_to?: string | null;
+  assigned_technician_id?: string | null;
+  claimed_at?: string | null;
+  client_first_heartbeat_at?: string | null;
+  client_last_heartbeat_at?: string | null;
+  technician_first_heartbeat_at?: string | null;
+  technician_last_heartbeat_at?: string | null;
+}
+
+export type ClosureEvidenceResult =
+  | {
+      ok: true;
+      presenceMinutes: number;
+      requiredMinutes: number;
+    }
+  | {
+      ok: false;
+      missing: ClosureMissingReason[];
+      presenceMinutes: number;
+      requiredMinutes: number;
+      error: string;
+    };
+
+/**
+ * Fase 5: Evalúa la evidencia doble obligatoria antes de cerrar un ticket como resuelto:
+ * 1) Autorización del cliente (consent_accepted + pre-autorización/pago vigente)
+ * 2) Inicio efectivo por el especialista (asignado + claimed_at)
+ * 3) Presencia mutua (heartbeat de cliente y técnico con solapamiento >= minPresenceMinutes)
+ */
+export function evaluateClosureEvidence(
+  ticket: ClosureEvidenceInput,
+  options: { minPresenceMinutes: number }
+): ClosureEvidenceResult {
+  const requiredMinutes = Math.max(0, Number(options.minPresenceMinutes) || 0);
+  const missing: ClosureMissingReason[] = [];
+
+  const hasClientAuthorization =
+    ticket.consent_accepted === true &&
+    (ticket.payment_status === 'authorized' || ticket.payment_status === 'paid');
+  if (!hasClientAuthorization) {
+    missing.push('client_authorization_missing');
+  }
+
+  const hasTechnicianStart =
+    Boolean(ticket.assigned_to || ticket.assigned_technician_id) &&
+    Boolean(ticket.claimed_at);
+  if (!hasTechnicianStart) {
+    missing.push('technician_start_missing');
+  }
+
+  const clientFirstMs = ticket.client_first_heartbeat_at
+    ? Date.parse(ticket.client_first_heartbeat_at)
+    : Number.NaN;
+  const clientLastMs = ticket.client_last_heartbeat_at
+    ? Date.parse(ticket.client_last_heartbeat_at)
+    : Number.NaN;
+  const techFirstMs = ticket.technician_first_heartbeat_at
+    ? Date.parse(ticket.technician_first_heartbeat_at)
+    : Number.NaN;
+  const techLastMs = ticket.technician_last_heartbeat_at
+    ? Date.parse(ticket.technician_last_heartbeat_at)
+    : Number.NaN;
+
+  let presenceMinutes = 0;
+  if (
+    !Number.isFinite(clientFirstMs) ||
+    !Number.isFinite(clientLastMs) ||
+    !Number.isFinite(techFirstMs) ||
+    !Number.isFinite(techLastMs)
+  ) {
+    missing.push('mutual_heartbeat_missing');
+  } else {
+    const overlapStartMs = Math.max(clientFirstMs, techFirstMs);
+    const overlapEndMs = Math.min(clientLastMs, techLastMs);
+    presenceMinutes = Math.max(0, (overlapEndMs - overlapStartMs) / 60_000);
+    if (presenceMinutes + 1e-6 < requiredMinutes) {
+      missing.push('insufficient_presence_duration');
+    }
+  }
+
+  if (missing.length > 0) {
+    const reasons: string[] = [];
+    if (missing.includes('client_authorization_missing')) {
+      reasons.push('autorización explícita del cliente (consentimiento y pre-autorización)');
+    }
+    if (missing.includes('technician_start_missing')) {
+      reasons.push('inicio efectivo del especialista');
+    }
+    if (missing.includes('mutual_heartbeat_missing')) {
+      reasons.push('presencia registrada (heartbeat) de cliente y especialista');
+    }
+    if (missing.includes('insufficient_presence_duration')) {
+      reasons.push(
+        `presencia mutua mínima de ${requiredMinutes} min (actual: ${presenceMinutes.toFixed(1)} min)`
+      );
+    }
+    return {
+      ok: false,
+      missing,
+      presenceMinutes,
+      requiredMinutes,
+      error: `Evidencia doble incompleta para cerrar el ticket: falta ${reasons.join(', ')}.`,
+    };
+  }
+
+  return {
+    ok: true,
+    presenceMinutes,
+    requiredMinutes,
   };
 }
 
