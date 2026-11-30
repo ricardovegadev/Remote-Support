@@ -167,6 +167,7 @@ interface TechPortalViewProps {
     ticketId: string,
     outcome: Exclude<ResolutionOutcome, 'resolved'>
   ) => Promise<void>;
+  onMarkClientNoShow?: (ticketId: string, reason?: string) => Promise<void>;
   onSettleTechnicianPayouts?: (
     technicianId: string,
     batchReference: string
@@ -286,6 +287,7 @@ export function TechPortalView({
   onResolveTicket,
   onAutoCaptureTicket,
   onVoidAuthorizationTicket,
+  onMarkClientNoShow,
   onSettleTechnicianPayouts,
   onReopenTicket,
   onSendTechnicianMessage,
@@ -1268,6 +1270,7 @@ export function TechPortalView({
               onResolveTicket={onResolveTicket}
               onAutoCaptureTicket={onAutoCaptureTicket}
               onVoidAuthorizationTicket={onVoidAuthorizationTicket}
+              onMarkClientNoShow={onMarkClientNoShow}
               onReassignTicket={onReassignTicket}
               onProposePriceAdjustment={onProposePriceAdjustment}
               onCloseHardwareFault={onCloseHardwareFault}

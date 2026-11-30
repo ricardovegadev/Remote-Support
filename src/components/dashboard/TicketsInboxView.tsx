@@ -94,6 +94,7 @@ interface TicketsInboxViewProps {
     ticketId: string,
     outcome: Exclude<ResolutionOutcome, 'resolved'>
   ) => Promise<void>;
+  onMarkClientNoShow?: (ticketId: string, reason?: string) => Promise<void>;
   onReassignTicket?: (
     payload: TicketReassignPayload
   ) => Promise<TicketReassignResult>;
@@ -130,6 +131,7 @@ export function TicketsInboxView({
   onResolveTicket,
   onAutoCaptureTicket,
   onVoidAuthorizationTicket,
+  onMarkClientNoShow,
   onReassignTicket,
   onProposePriceAdjustment,
   onCloseHardwareFault,
@@ -686,6 +688,21 @@ export function TicketsInboxView({
                     >
                       {getTicketStatusLabel(activeTicket.status)}
                     </span>
+                    {activeTicket.is_repeat_no_show ? (
+                      <span
+                        data-testid="repeat-no-show-badge"
+                        className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300"
+                      >
+                        No-show repetido ({activeTicket.client_no_show_count ?? 2})
+                      </span>
+                    ) : (activeTicket.client_no_show_count ?? 0) > 0 ? (
+                      <span
+                        data-testid="prior-no-show-badge"
+                        className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-800 border border-slate-300"
+                      >
+                        {activeTicket.client_no_show_count} no-show previo
+                      </span>
+                    ) : null}
                   </div>
 
                   <h2 className="text-xl font-bold text-[#0F172A]">
@@ -1281,6 +1298,24 @@ export function TicketsInboxView({
                           >
                             <span>No resuelto — Anular retención ($0 comisión)</span>
                           </button>
+                          {onMarkClientNoShow && (
+                            <button
+                              type="button"
+                              disabled={isProcessingPaymentAction}
+                              data-testid="mark-no-show-btn"
+                              onClick={async () => {
+                                setIsProcessingPaymentAction(true);
+                                try {
+                                  await onMarkClientNoShow(activeTicket.id);
+                                } finally {
+                                  setIsProcessingPaymentAction(false);
+                                }
+                              }}
+                              className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                            >
+                              <span>Registrar no se presentó (No-show)</span>
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
