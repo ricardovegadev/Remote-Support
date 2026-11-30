@@ -22,6 +22,8 @@ Spec-Driven Development configuration and non-negotiables.
 | [SDD Config](sdd/config.yaml) | Calibrated stack, test runners, and review budget | 2026-11-30 | 1.0 |
 | [Spec: Server Modularization](sdd/specs/server-modularization.md) | Clarified WHAT/WHY contract for re-aligning `server.ts` modularization | 2026-11-30 | 1.0 |
 | [Plan: Server Modularization](sdd/plans/server-modularization.md) | Technical blueprint and Slice 0–6 map from `main` (`ad6f3b5`) | 2026-11-30 | 1.0 |
+| [Spec: Atomic Dispatch & Scheduler](sdd/specs/atomic-dispatch-scheduler.md) | Clarified WHAT/WHY for ADR-08 + ADR-12 (5m reminder, 15m `$0` void, OIDC) | 2026-11-30 | 1.0 |
+| [Plan: Atomic Dispatch & Scheduler](sdd/plans/atomic-dispatch-scheduler.md) | Technical blueprint, SQL migration, and Slice 1–4 map | 2026-11-30 | 1.0 |
 
 ## operations
 

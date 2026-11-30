@@ -103,6 +103,7 @@ interface ConnectionRoomProps {
   recoveryResumedNotice?: string | null;
   onDismissRecoveryNotice?: () => void;
   onTicketHeartbeatUpdate?: (ticketId: string, patch: Partial<SupportTicket>) => void;
+  onRetriedTicketCreated?: (newTicket: SupportTicket) => void;
 }
 
 function isEmbeddedInIframe(): boolean {
@@ -133,6 +134,7 @@ export function ConnectionRoom({
   recoveryResumedNotice,
   onDismissRecoveryNotice,
   onTicketHeartbeatUpdate,
+  onRetriedTicketCreated,
 }: ConnectionRoomProps) {
   const [rustdeskInput, setRustdeskInput] = useState(
     ticket.rustdesk_id ? formatRustDeskId(ticket.rustdesk_id) : ''
@@ -164,9 +166,71 @@ export function ConnectionRoom({
   const [adjustmentError, setAdjustmentError] = useState<string | null>(null);
   const [copiedReconnectLink, setCopiedReconnectLink] = useState(false);
   const [showPlanBPanel, setShowPlanBPanel] = useState(false);
+  const [estimatedWaitMinutes, setEstimatedWaitMinutes] = useState<number | null>(null);
+  const [isRetryingDispatch, setIsRetryingDispatch] = useState(false);
+  const [retryDispatchError, setRetryDispatchError] = useState<string | null>(null);
 
   const effectiveRoomToken =
     ticket.client_session_token || supportAdapter.getRoomToken(ticket.ticket_code) || '';
+
+  useEffect(() => {
+    if (ticket.assigned_technician_name || ticket.dispatch_expired_at) return;
+    let cancelled = false;
+    fetch('/api/public/availability')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { estimatedWaitMinutes?: unknown } | null) => {
+        if (cancelled || !data) return;
+        setEstimatedWaitMinutes(
+          typeof data.estimatedWaitMinutes === 'number' ? data.estimatedWaitMinutes : null
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setEstimatedWaitMinutes(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ticket.assigned_technician_name, ticket.dispatch_expired_at]);
+
+  const handleRetryDispatch = async () => {
+    if (isRetryingDispatch) return;
+    setIsRetryingDispatch(true);
+    setRetryDispatchError(null);
+    try {
+      const response = await fetch(
+        `/api/tickets/${encodeURIComponent(ticket.ticket_code)}/retry`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-ticket-token': effectiveRoomToken,
+          },
+          body: JSON.stringify({ sessionToken: effectiveRoomToken }),
+        }
+      );
+      const data = (await response.json().catch(() => null)) as {
+        success?: boolean;
+        ticket?: SupportTicket;
+        error?: string;
+      } | null;
+      if (!response.ok || !data?.success || !data.ticket) {
+        setRetryDispatchError(
+          data?.error ?? 'No se pudo crear una nueva solicitud. Intenta nuevamente.'
+        );
+        return;
+      }
+      if (onRetriedTicketCreated) {
+        onRetriedTicketCreated(data.ticket);
+      } else if (typeof window !== 'undefined') {
+        supportAdapter.saveRoomToken(data.ticket.ticket_code, data.ticket.client_session_token);
+        window.location.assign(`/sesion/${data.ticket.ticket_code}`);
+      }
+    } catch {
+      setRetryDispatchError('Error de red al reintentar la solicitud.');
+    } finally {
+      setIsRetryingDispatch(false);
+    }
+  };
 
   const sendClientHeartbeat = async () => {
     if (typeof window === 'undefined' || !navigator.onLine) return;
@@ -1525,15 +1589,44 @@ export function ConnectionRoom({
           >
             <div className="space-y-1">
               <p className="font-bold text-[#0B192C]">
-                Retención anulada sin costo ($0 comisión · Garantía Remote Support 365)
+                {ticket.dispatch_expired_at
+                  ? 'Solicitud expirada sin especialista ($0 cobrado · Garantía Remote Support 365)'
+                  : 'Retención anulada sin costo ($0 comisión · Garantía Remote Support 365)'}
               </p>
               <p className="text-slate-600">
-                Tu método de pago fue liberado íntegramente conforme a nuestra promesa «Si no te lo resolvemos, no pagas».
+                {ticket.dispatch_expired_at
+                  ? 'No pudimos asignar un especialista compatible dentro de los 15 minutos iniciales. Tu retención fue liberada automáticamente sin costo.'
+                  : 'Tu método de pago fue liberado íntegramente conforme a nuestra promesa «Si no te lo resolvemos, no pagas».'}
               </p>
+              {retryDispatchError && (
+                <p role="alert" className="text-red-700 font-medium pt-1">
+                  {retryDispatchError}
+                </p>
+              )}
             </div>
-            <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-white border border-slate-300 font-semibold text-slate-700 shrink-0">
-              {getPaymentStatusLabel(ticket.payment_status)}
-            </span>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {ticket.dispatch_expired_at && (
+                <button
+                  type="button"
+                  data-testid="retry-dispatch-btn"
+                  onClick={() => void handleRetryDispatch()}
+                  disabled={isRetryingDispatch}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 text-white font-semibold transition-colors cursor-pointer"
+                >
+                  {isRetryingDispatch ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      <span>Creando solicitud...</span>
+                    </>
+                  ) : (
+                    <span>Reintentar solicitud</span>
+                  )}
+                </button>
+              )}
+              <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-white border border-slate-300 font-semibold text-slate-700">
+                {getPaymentStatusLabel(ticket.payment_status)}
+              </span>
+            </div>
           </div>
         )}
 
@@ -2017,8 +2110,25 @@ export function ConnectionRoom({
               <div className="space-y-1.5">
                 <p className="text-[11px] text-slate-300">Especialista asignado al equipo</p>
                 <p className="text-sm font-semibold text-white">
-                  {ticket.assigned_technician_name ?? 'Buscando especialista disponible...'}
+                  {ticket.assigned_technician_name ??
+                    (ticket.dispatch_expired_at
+                      ? 'Solicitud expirada sin cobertura'
+                      : 'Buscando especialista disponible...')}
                 </p>
+                {!ticket.assigned_technician_name && !ticket.dispatch_expired_at && (
+                  <p
+                    data-testid="dispatch-estimated-wait"
+                    className="text-xs text-slate-300 inline-flex items-center gap-1.5"
+                  >
+                    <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+                    <span>
+                      Espera estimada:{' '}
+                      {estimatedWaitMinutes !== null
+                        ? `~${estimatedWaitMinutes} min`
+                        : 'Sin datos aún'}
+                    </span>
+                  </p>
+                )}
                 {ticket.assigned_technician_name && (
                   <div
                     data-testid="assigned-technician-trust-signals"

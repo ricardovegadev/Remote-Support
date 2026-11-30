@@ -397,6 +397,10 @@ export interface SupportTicket {
   recovery_token?: string | null;
   reconnection_attempts?: number;
   diagnostic_snapshot?: DiagnosticSnapshot | null;
+  dispatch_notified_at?: string | null;
+  dispatch_reminder_sent_at?: string | null;
+  dispatch_expired_at?: string | null;
+  retried_from_ticket_id?: string | null;
 }
 
 export interface UserAccountProfile {
