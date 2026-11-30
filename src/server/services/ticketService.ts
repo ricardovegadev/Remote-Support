@@ -89,6 +89,16 @@ export type PayableTicket = {
   dispatch_reminder_sent_at?: string | null;
   dispatch_expired_at?: string | null;
   retried_from_ticket_id?: string | null;
+  client_first_heartbeat_at?: string | null;
+  client_last_heartbeat_at?: string | null;
+  technician_first_heartbeat_at?: string | null;
+  technician_last_heartbeat_at?: string | null;
+  closure_evidence_verified_at?: string | null;
+  no_show_marked_at?: string | null;
+  no_show_marked_by?: string | null;
+  no_show_reason?: string | null;
+  client_no_show_count?: number;
+  is_repeat_no_show?: boolean;
   created_at: string;
 };
 
@@ -133,6 +143,19 @@ export const sandboxAuditLogs: Array<{
   target_ref: string;
   created_at: string;
 }> = [];
+export const sandboxNoShowRecords = new Map<
+  string,
+  {
+    id: string;
+    client_email: string;
+    organization_id: string | null;
+    ticket_id: string;
+    ticket_code: string;
+    marked_by: string | null;
+    reason: string | null;
+    created_at: string;
+  }
+>();
 
 export function findSandboxTicketById(ticketId: string): PayableTicket | null {
   for (const ticket of sandboxTickets.values()) {
@@ -150,7 +173,7 @@ export async function loadPayableTicket(ticketCode: string): Promise<PayableTick
   }
   const baseCols =
     'id,organization_id,organization_name,ticket_code,category,os_type,client_name,client_email,client_birth_date,is_adult_verified,terms_accepted_at,terms_version,marketing_opt_in,client_session_token,service_tier,billing_mode,subscription_status,priority,problem_description,ai_diagnosis,ai_diagnosis_summary,payment_status,status,payment_reference,paid_at,stripe_subscription_id,assigned_to,assigned_technician_id,assigned_technician_name,assigned_technician_specialty,rustdesk_id,agent_type,agent_downloaded,consent_accepted,consent_accepted_at,anonymized_at,created_at';
-  const extendedCols = `${baseCols},human_reviewed_at,human_reviewed_by,payment_gateway,payment_authorization_id,auto_capture_at,client_confirmed_at,client_rating,client_feedback,dispute_reason,disputed_at,resolution_outcome,resolution_notes,price_adjustment_proposal,hardware_diagnosis_report,paused_at,reconnect_expires_at,pause_reason,disconnected_at,reconnection_deadline_at,recovery_email_sent_at,recovery_token,reconnection_attempts,diagnostic_snapshot,dispatch_notified_at,dispatch_reminder_sent_at,dispatch_expired_at,retried_from_ticket_id`;
+  const extendedCols = `${baseCols},human_reviewed_at,human_reviewed_by,payment_gateway,payment_authorization_id,auto_capture_at,client_confirmed_at,client_rating,client_feedback,dispute_reason,disputed_at,resolution_outcome,resolution_notes,price_adjustment_proposal,hardware_diagnosis_report,paused_at,reconnect_expires_at,pause_reason,disconnected_at,reconnection_deadline_at,recovery_email_sent_at,recovery_token,reconnection_attempts,diagnostic_snapshot,dispatch_notified_at,dispatch_reminder_sent_at,dispatch_expired_at,retried_from_ticket_id,client_first_heartbeat_at,client_last_heartbeat_at,technician_first_heartbeat_at,technician_last_heartbeat_at,closure_evidence_verified_at,no_show_marked_at,no_show_marked_by,no_show_reason,client_no_show_count,is_repeat_no_show`;
   const { data, error } = await supabase
     .from('tickets')
     .select(extendedCols)
