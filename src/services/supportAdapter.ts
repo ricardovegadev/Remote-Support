@@ -1050,6 +1050,13 @@ export function haveRecordsChanged<T>(prev: T[], next: T[]): boolean {
   }
 }
 
+export type RealtimeSyncScope =
+  | 'full'
+  | 'tickets'
+  | 'messages'
+  | 'profiles'
+  | 'ai_agents';
+
 let cachedHumanReviewCols: boolean | null = null;
 
 export const supportAdapter = {
@@ -1683,6 +1690,8 @@ export const supportAdapter = {
 
   async syncFromSupabaseIfConfigured(options?: {
     ticketCode?: string;
+    ticketId?: string;
+    scope?: RealtimeSyncScope;
   }): Promise<
     AdapterResult<{
       tickets?: SupportTicket[];
@@ -1740,23 +1749,47 @@ export const supportAdapter = {
         ? `${baseTicketCols},human_reviewed_at,human_reviewed_by,${extendedContingencyCols}`
         : `${baseTicketCols},${extendedContingencyCols}`;
 
+      const syncScope: RealtimeSyncScope = options?.scope ?? 'full';
+      const fetchTickets = syncScope === 'full' || syncScope === 'tickets';
+      const fetchMessages = syncScope === 'full' || syncScope === 'messages';
+      const fetchProfiles = syncScope === 'full' || syncScope === 'profiles';
+      const fetchAiAgents = syncScope === 'full' || syncScope === 'ai_agents';
+      const fetchFullOnly = syncScope === 'full';
+
       const cleanScopedTicketCode =
         !hasOperatorSession && options?.ticketCode
           ? options.ticketCode.trim().toUpperCase()
           : null;
 
-      const ticketsSelectQuery = cleanScopedTicketCode
-        ? client
-            .from('tickets')
-            .select(selectedTicketCols)
-            .eq('ticket_code', cleanScopedTicketCode)
-            .limit(1)
-        : client
-            .from('tickets')
-            .select(selectedTicketCols)
-            .order('created_at', { ascending: false })
-            .order('ticket_code', { ascending: false })
-            .limit(150);
+      const ticketsSelectQuery = !fetchTickets
+        ? Promise.resolve({ data: null, error: null })
+        : cleanScopedTicketCode
+          ? client
+              .from('tickets')
+              .select(selectedTicketCols)
+              .eq('ticket_code', cleanScopedTicketCode)
+              .limit(1)
+          : client
+              .from('tickets')
+              .select(selectedTicketCols)
+              .order('created_at', { ascending: false })
+              .order('ticket_code', { ascending: false })
+              .limit(150);
+
+      const messagesSelectQuery = !fetchMessages
+        ? Promise.resolve({ data: null, error: null })
+        : !hasOperatorSession && options?.ticketId && isValidUuid(options.ticketId)
+          ? client
+              .from('ticket_messages')
+              .select('*')
+              .eq('ticket_id', options.ticketId)
+              .order('created_at', { ascending: true })
+              .limit(300)
+          : client
+              .from('ticket_messages')
+              .select('*')
+              .order('created_at', { ascending: true })
+              .limit(300);
 
       const [
         initialTicketsQuery,
@@ -1771,33 +1804,29 @@ export const supportAdapter = {
         auditLogsQuery,
       ] = await Promise.all([
         ticketsSelectQuery,
-        hasOperatorSession
+        hasOperatorSession && fetchTickets
           ? client.rpc('get_unassigned_ticket_pool')
           : Promise.resolve({ data: null, error: null }),
-        client
-          .from('ticket_messages')
-          .select('*')
-          .order('created_at', { ascending: true })
-          .limit(300),
-        hasOperatorSession
+        messagesSelectQuery,
+        hasOperatorSession && fetchFullOnly
           ? client.from('organizations').select('*').order('created_at', { ascending: true })
           : Promise.resolve({ data: null, error: null }),
-        hasOperatorSession
+        hasOperatorSession && fetchProfiles
           ? client.from('organization_members').select('*').order('created_at', { ascending: true })
           : Promise.resolve({ data: null, error: null }),
-        hasOperatorSession
+        hasOperatorSession && fetchProfiles
           ? client.from('technician_profiles').select('*')
           : Promise.resolve({ data: null, error: null }),
-        hasOperatorSession
+        hasOperatorSession && fetchFullOnly
           ? client.from('client_devices').select('*').order('last_seen_at', { ascending: false }).limit(150)
           : Promise.resolve({ data: null, error: null }),
-        hasOperatorSession
+        hasOperatorSession && fetchFullOnly
           ? client.from('remote_sessions').select('*').order('started_at', { ascending: false }).limit(150)
           : Promise.resolve({ data: null, error: null }),
-        hasOperatorSession
+        hasOperatorSession && fetchAiAgents
           ? client.from('ai_agents_config').select('*').order('agent_key', { ascending: true })
           : Promise.resolve({ data: null, error: null }),
-        hasOperatorSession
+        hasOperatorSession && fetchFullOnly
           ? client.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(200)
           : Promise.resolve({ data: null, error: null }),
       ]);
@@ -2024,11 +2053,13 @@ export const supportAdapter = {
       for (const remoteTicket of hydratedRemoteTickets) {
         mergedById.set(remoteTicket.id, remoteTicket);
       }
-      const hydratedTickets: SupportTicket[] | undefined = Array.isArray(rawTickets)
-        ? sortTicketsDeterministically(Array.from(mergedById.values()))
-        : mergedById.size > 0
+      const hydratedTickets: SupportTicket[] | undefined = !fetchTickets
+        ? undefined
+        : Array.isArray(rawTickets)
           ? sortTicketsDeterministically(Array.from(mergedById.values()))
-          : undefined;
+          : mergedById.size > 0
+            ? sortTicketsDeterministically(Array.from(mergedById.values()))
+            : undefined;
 
       if (hydratedTickets !== undefined) {
         writeLocalSilentIfChanged(
@@ -3123,7 +3154,7 @@ export const supportAdapter = {
   },
 
   subscribeRealtime(
-    onRefresh: () => void,
+    onRefresh: (scope?: RealtimeSyncScope) => void,
     options?: {
       enabled?: boolean;
       ticketCode?: string | null;
@@ -3146,7 +3177,7 @@ export const supportAdapter = {
           event.key === AUDIT_STORAGE_KEY ||
           event.key === TECHNICIAN_APPLICATIONS_STORAGE_KEY
         ) {
-          onRefresh();
+          onRefresh('full');
         }
       };
       window.addEventListener('storage', onStorage);
@@ -3154,7 +3185,7 @@ export const supportAdapter = {
 
       if (typeof BroadcastChannel !== 'undefined') {
         const channel = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
-        channel.onmessage = () => onRefresh();
+        channel.onmessage = () => onRefresh('full');
         cleanups.push(() => channel.close());
       }
     }
@@ -3163,13 +3194,43 @@ export const supportAdapter = {
     if (supabase) {
       const debounceMs = Math.max(250, options?.debounceMs ?? 2000);
       let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-      const scheduleDebouncedRefresh = () => {
+      let pendingScope: RealtimeSyncScope | null = null;
+      let missedWhileHidden = false;
+      const scheduleDebouncedRefresh = (scope: RealtimeSyncScope) => {
+        pendingScope =
+          pendingScope === null || pendingScope === scope ? scope : 'full';
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          missedWhileHidden = true;
+          return;
+        }
         if (debounceTimer !== null) clearTimeout(debounceTimer);
         debounceTimer = setTimeout(() => {
+          const nextScope = pendingScope ?? 'full';
+          pendingScope = null;
           debounceTimer = null;
-          onRefresh();
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+            missedWhileHidden = true;
+            pendingScope = nextScope;
+            return;
+          }
+          onRefresh(nextScope);
         }, debounceMs);
       };
+
+      if (typeof document !== 'undefined') {
+        const onVisibilityChange = () => {
+          if (document.visibilityState === 'visible' && missedWhileHidden) {
+            missedWhileHidden = false;
+            const scopeToFlush = pendingScope ?? 'full';
+            pendingScope = null;
+            onRefresh(scopeToFlush);
+          }
+        };
+        document.addEventListener('visibilitychange', onVisibilityChange);
+        cleanups.push(() =>
+          document.removeEventListener('visibilitychange', onVisibilityChange)
+        );
+      }
 
       const cleanCode = options?.ticketCode?.trim().toUpperCase() || null;
       const channelName = cleanCode
@@ -3187,12 +3248,12 @@ export const supportAdapter = {
               filter: `ticket_code=eq.${cleanCode}`,
             }
           : { event: '*', schema: 'public', table: 'tickets' },
-        scheduleDebouncedRefresh
+        () => scheduleDebouncedRefresh('tickets')
       );
       channelBuilder = channelBuilder.on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'ticket_messages' },
-        scheduleDebouncedRefresh
+        () => scheduleDebouncedRefresh('messages')
       );
 
       if (options?.isOperator || !cleanCode) {
@@ -3200,12 +3261,12 @@ export const supportAdapter = {
           .on(
             'postgres_changes',
             { event: '*', schema: 'public', table: 'technician_profiles' },
-            scheduleDebouncedRefresh
+            () => scheduleDebouncedRefresh('profiles')
           )
           .on(
             'postgres_changes',
             { event: '*', schema: 'public', table: 'ai_agents_config' },
-            scheduleDebouncedRefresh
+            () => scheduleDebouncedRefresh('ai_agents')
           );
       }
 

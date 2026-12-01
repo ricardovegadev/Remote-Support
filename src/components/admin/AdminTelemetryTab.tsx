@@ -81,6 +81,7 @@ export const AdminTelemetryTab: React.FC = () => {
   useEffect(() => {
     if (pollIntervalMs <= 0) return;
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void fetchTelemetry();
     }, pollIntervalMs);
     return () => window.clearInterval(timer);

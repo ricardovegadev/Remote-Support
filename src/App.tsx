@@ -487,10 +487,24 @@ export default function App() {
       setIsHydratingSession((prev) => (prev ? false : prev));
     }
 
-    const syncFromRemote = (clearHydratingOnDone: boolean) => {
+    const syncFromRemote = (
+      clearHydratingOnDone: boolean,
+      scope: 'full' | 'tickets' | 'messages' | 'profiles' | 'ai_agents' = 'full'
+    ) => {
+      const activeLocalTicket = activeTicketCode
+        ? ticketsRef.current.find(
+            (t) =>
+              String(t?.ticket_code ?? '').toUpperCase() ===
+              activeTicketCode.toUpperCase()
+          )
+        : undefined;
       const requestSeq = ++syncRequestSeqRef.current;
       void supportAdapter
-        .syncFromSupabaseIfConfigured(syncOptions)
+        .syncFromSupabaseIfConfigured({
+          ...(syncOptions ?? {}),
+          ...(activeLocalTicket?.id ? { ticketId: activeLocalTicket.id } : {}),
+          scope,
+        })
         .then((res) => {
           if (!isMounted || requestSeq !== syncRequestSeqRef.current) return;
           if (!res.ok && res.error) {
@@ -559,11 +573,20 @@ export default function App() {
         });
     };
 
-    syncFromRemote(true);
-
+    const isRealtimeView =
+      activeView === 'connection_room' ||
+      activeView === 'tech_portal' ||
+      activeView === 'admin_panel';
     const hasOperatorSession = Boolean(currentUser && currentUser.role !== 'client');
+    const shouldSyncWithSupabase =
+      isRealtimeView && (Boolean(activeTicketCode) || hasOperatorSession);
+
+    if (shouldSyncWithSupabase) {
+      syncFromRemote(true, 'full');
+    }
+
     const unsubscribe = supportAdapter.subscribeRealtime(
-      () => {
+      (scope) => {
         if (!isSupabaseConfigured()) {
           const nextTickets = supportAdapter.loadTickets();
           const nextMessages = supportAdapter.loadMessages();
@@ -600,12 +623,12 @@ export default function App() {
           haveRecordsChanged(prev, nextAuditLogs) ? nextAuditLogs : prev
         );
 
-        if (isSupabaseConfigured()) {
-          syncFromRemote(false);
+        if (isSupabaseConfigured() && shouldSyncWithSupabase) {
+          syncFromRemote(false, scope ?? 'full');
         }
       },
       {
-        enabled: Boolean(activeTicketCode || hasOperatorSession),
+        enabled: shouldSyncWithSupabase,
         ticketCode: activeTicketCode,
         isOperator: hasOperatorSession,
         debounceMs: 2000,
@@ -660,7 +683,7 @@ export default function App() {
             (event === 'SIGNED_IN' || event === 'USER_UPDATED')
           ) {
             void hydrateSessionUser(session.user);
-            syncFromRemote(false);
+            if (shouldSyncWithSupabase) syncFromRemote(false, 'full');
           } else if (session?.user && event === 'INITIAL_SESSION') {
             void hydrateSessionUser(session.user);
           }
@@ -673,7 +696,7 @@ export default function App() {
       authSubscription?.unsubscribe();
       unsubscribe();
     };
-  }, [activeTicketCode, currentUser?.id, currentUser?.role]);
+  }, [activeView, activeTicketCode, currentUser?.id, currentUser?.role]);
 
   const scrollToElement = (elementId: string) => {
     window.requestAnimationFrame(() => {
