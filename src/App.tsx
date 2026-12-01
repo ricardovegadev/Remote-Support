@@ -503,6 +503,8 @@ export default function App() {
         .syncFromSupabaseIfConfigured({
           ...(syncOptions ?? {}),
           ...(activeLocalTicket?.id ? { ticketId: activeLocalTicket.id } : {}),
+          includeAdminTables:
+            activeView === 'tech_portal' || activeView === 'admin_panel',
           scope,
         })
         .then((res) => {
