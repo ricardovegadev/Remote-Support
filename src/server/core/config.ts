@@ -144,6 +144,25 @@ export interface ServerAppDeps {
   }) => void;
   dispatchNowFn?: () => number;
   autoCaptureNowFn?: () => number;
+  evaluateTechnicianApplicationWithAi?: (input: {
+    fullName: string;
+    modality: 'half_time' | 'full_time';
+    specialties: string[];
+    certifications: string;
+    technicalScore: number;
+    attitudeScore: number;
+    totalScore: number;
+    recommendation: 'recommended_approve' | 'manual_review' | 'recommended_reject';
+  }) => Promise<{
+    summary?: string;
+    adjustedRecommendation?: 'recommended_approve' | 'manual_review' | 'recommended_reject';
+  } | null>;
+  onTechnicianOnboardingEmailSent?: (event: {
+    decision: 'approved' | 'rejected';
+    to: string;
+    fullName: string;
+    registerUrl?: string;
+  }) => void;
   /** Número explícito de saltos de proxy confiables para pruebas/Cloud Run (nunca booleano) */
   trustProxyHops?: number;
   /** Solo inyección controlada para pruebas automatizadas de Fase 2 */

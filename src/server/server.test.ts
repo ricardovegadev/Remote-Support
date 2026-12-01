@@ -3331,6 +3331,119 @@ test('Fase 7 HTTP: OIDC auto-capture-sweep captures 48h due tickets, blocks disp
   }
 });
 
+test('Fase 2 HTTP: technician onboarding AI evaluation auto-sends single-use invite token on approval and rejection notice on fail', async () => {
+  const { TECH_ASSESSMENT_ANSWER_KEY } = await import('./techAssessmentKey.ts');
+  const sentOnboardingEmails: Array<{
+    decision: 'approved' | 'rejected';
+    to: string;
+    fullName: string;
+    registerUrl?: string;
+  }> = [];
+
+  const { createServerApp } = await import('../../server.ts');
+  const app = createServerApp({
+    evaluateTechnicianApplicationWithAi: async (input) => ({
+      summary: `Evaluación IA completada (${input.totalScore}/100) para modalidad ${input.modality}.`,
+    }),
+    onTechnicianOnboardingEmailSent: (event) => {
+      sentOnboardingEmails.push(event);
+    },
+  });
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Passing applicant (part_time + optional certification + passing answers) -> auto-approved + single-use token email
+    const passRes = await fetch(`${baseUrl}/api/technicians/apply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        full_name: 'Valeria Ortega',
+        email: 'valeria.tech@example.com',
+        country: 'EC',
+        birth_date: '1993-07-19',
+        modality: 'half_time',
+        specialties: ['Windows & BSOD', 'Redes & VPN'],
+        certifications: 'CompTIA A+',
+        nda_accepted: true,
+        nda_signed_name: 'Valeria Ortega',
+        answers: TECH_ASSESSMENT_ANSWER_KEY,
+      }),
+    });
+    assert.equal(passRes.status, 201);
+    const passJson = (await passRes.json()) as {
+      application: {
+        status: string;
+        recommendation: string;
+        total_score: number;
+        email_delivery_status: string;
+      };
+    };
+    assert.equal(passJson.application.recommendation, 'recommended_approve');
+    assert.equal(passJson.application.status, 'approved');
+    assert.equal(passJson.application.total_score, 100);
+
+    const approvedEmail = sentOnboardingEmails.find(
+      (e) => e.to === 'valeria.tech@example.com' && e.decision === 'approved'
+    );
+    assert.ok(approvedEmail?.registerUrl);
+    const inviteToken = new URL(approvedEmail.registerUrl!).searchParams.get('token');
+    assert.ok(inviteToken && inviteToken.length >= 48);
+
+    // 2. Single-use token validates -> registers -> second use rejected
+    const checkInvite = await fetch(`${baseUrl}/api/technicians/invite/${inviteToken}`);
+    assert.equal(checkInvite.status, 200);
+
+    const regRes = await fetch(`${baseUrl}/api/technicians/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        token: inviteToken,
+        password: 'TechPass2026!',
+        confirmNda: true,
+      }),
+    });
+    assert.ok(regRes.status === 200 || regRes.status === 201);
+
+    const reuseInvite = await fetch(`${baseUrl}/api/technicians/invite/${inviteToken}`);
+    assert.ok(reuseInvite.status === 409 || reuseInvite.status === 410);
+
+    // 3. Failing applicant -> auto-rejected + rejection email
+    const failRes = await fetch(`${baseUrl}/api/technicians/apply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        full_name: 'Aspirante Sin Base',
+        email: 'fail.tech@example.com',
+        country: 'EC',
+        birth_date: '1994-02-10',
+        modality: 'full_time',
+        specialties: ['Windows & BSOD'],
+        nda_accepted: true,
+        nda_signed_name: 'Aspirante Sin Base',
+        answers: {},
+      }),
+    });
+    assert.equal(failRes.status, 201);
+    const failJson = (await failRes.json()) as {
+      application: { status: string; recommendation: string };
+    };
+    assert.equal(failJson.application.recommendation, 'recommended_reject');
+    assert.equal(failJson.application.status, 'rejected');
+    assert.ok(
+      sentOnboardingEmails.some(
+        (e) => e.to === 'fail.tech@example.com' && e.decision === 'rejected'
+      )
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 
 
 

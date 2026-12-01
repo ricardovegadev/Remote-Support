@@ -251,8 +251,34 @@ export function createTechnicianRouter({
         const technicalScore = serverEval.technicalScore;
         const attitudeScore = serverEval.attitudeScore;
         const totalScore = serverEval.totalScore;
-        const recommendation = serverEval.recommendation;
+        let recommendation = serverEval.recommendation;
         const timedOut = Boolean(body.timed_out);
+        let aiSummaryNote: string | null = null;
+
+        if (modality && deps?.evaluateTechnicianApplicationWithAi) {
+          try {
+            const aiEval = await deps.evaluateTechnicianApplicationWithAi({
+              fullName,
+              modality,
+              specialties,
+              certifications:
+                certifications ||
+                certificationFiles.map((f: StoredKycFileRef) => f.file_name).join(', '),
+              technicalScore,
+              attitudeScore,
+              totalScore,
+              recommendation,
+            });
+            if (aiEval?.summary) {
+              aiSummaryNote = aiEval.summary.trim().slice(0, 500);
+            }
+            if (aiEval?.adjustedRecommendation) {
+              recommendation = aiEval.adjustedRecommendation;
+            }
+          } catch (aiErr) {
+            console.warn('[apply] AI evaluation fallback to deterministic:', aiErr);
+          }
+        }
 
         if (fullName.length < 3 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || country.length < 2) {
           res.status(400).json({ success: false, error: 'Nombre, correo o país inválidos.' });
@@ -272,6 +298,69 @@ export function createTechnicianRouter({
         }
 
         const nowIso = new Date().toISOString();
+        let initialStatus: StoredTechnicianApplication['status'] = 'pending_review';
+        let reviewerNotes: string | null = aiSummaryNote;
+        let reviewedBy: string | null = null;
+        let reviewedAt: string | null = null;
+        let inviteTokenHash: string | null = null;
+        let inviteExpiresAt: string | null = null;
+        let emailDeliveryStatus: StoredTechnicianApplication['email_delivery_status'] = 'not_sent';
+        let emailSentAt: string | null = null;
+        let approvedSpecialties: string[] = [];
+
+        if (recommendation === 'recommended_approve' && !timedOut) {
+          const publicBaseUrl = getPublicBaseUrl();
+          if (publicBaseUrl && (!isProduction || isGmailConfigured())) {
+            const rawToken = randomBytes(32).toString('hex');
+            inviteTokenHash = hashInviteToken(rawToken);
+            inviteExpiresAt = new Date(Date.now() + INVITE_TTL_HOURS * 3600_000).toISOString();
+            const registerUrl = `${publicBaseUrl}/registro-tecnico?token=${rawToken}`;
+            const emailRes = await sendTechnicianApprovedEmail({
+              to: email,
+              fullName,
+              modality,
+              specialties,
+              registerUrl,
+              expiresHours: INVITE_TTL_HOURS,
+            });
+            deps?.onTechnicianOnboardingEmailSent?.({
+              decision: 'approved',
+              to: email,
+              fullName,
+              registerUrl,
+            });
+            initialStatus = 'approved';
+            reviewedBy = 'Evaluador IA · Remote Support 365';
+            reviewedAt = nowIso;
+            reviewerNotes =
+              aiSummaryNote ??
+              `Aprobación automática (${totalScore}/100: técnico ${technicalScore}%, actitud ${attitudeScore}%).`;
+            emailDeliveryStatus = emailRes.status;
+            emailSentAt = emailRes.status === 'sent' || emailRes.status === 'simulated' ? nowIso : null;
+            approvedSpecialties = specialties;
+          }
+        } else if (recommendation === 'recommended_reject') {
+          if (!isProduction || isGmailConfigured()) {
+            const emailRes = await sendTechnicianRejectedEmail({
+              to: email,
+              fullName,
+            });
+            deps?.onTechnicianOnboardingEmailSent?.({
+              decision: 'rejected',
+              to: email,
+              fullName,
+            });
+            initialStatus = 'rejected';
+            reviewedBy = 'Evaluador IA · Remote Support 365';
+            reviewedAt = nowIso;
+            reviewerNotes =
+              aiSummaryNote ??
+              `No aprobado en evaluación inicial (${totalScore}/100: técnico ${technicalScore}%, actitud ${attitudeScore}%).`;
+            emailDeliveryStatus = emailRes.status;
+            emailSentAt = emailRes.status === 'sent' || emailRes.status === 'simulated' ? nowIso : null;
+          }
+        }
+
         const record: StoredTechnicianApplication = {
           id: isValidUuid(body.id) ? body.id : randomUUID(),
           organization_id: DEFAULT_ORG_ID,
@@ -302,17 +391,17 @@ export function createTechnicianRouter({
           total_score: totalScore,
           recommendation,
           timed_out: timedOut,
-          status: 'pending_review',
-          reviewer_notes: null,
-          reviewed_by: null,
-          reviewed_at: null,
-          invite_token_hash: null,
-          invite_expires_at: null,
+          status: initialStatus,
+          reviewer_notes: reviewerNotes,
+          reviewed_by: reviewedBy,
+          reviewed_at: reviewedAt,
+          invite_token_hash: inviteTokenHash,
+          invite_expires_at: inviteExpiresAt,
           invite_used_at: null,
-          email_delivery_status: 'not_sent',
-          email_sent_at: null,
+          email_delivery_status: emailDeliveryStatus,
+          email_sent_at: emailSentAt,
           answers: sanitizedAnswers,
-          approved_specialties: [],
+          approved_specialties: approvedSpecialties,
           kyc_human_verified: false,
           created_at: nowIso,
           updated_at: nowIso,
