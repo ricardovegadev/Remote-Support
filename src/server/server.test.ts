@@ -3331,6 +3331,225 @@ test('Fase 7 HTTP: OIDC auto-capture-sweep captures 48h due tickets, blocks disp
   }
 });
 
+test('Fase 2 HTTP: technician onboarding AI evaluation auto-sends single-use invite token on approval and rejection notice on fail', async () => {
+  const { TECH_ASSESSMENT_ANSWER_KEY } = await import('./techAssessmentKey.ts');
+  const sentOnboardingEmails: Array<{
+    decision: 'approved' | 'rejected';
+    to: string;
+    fullName: string;
+    registerUrl?: string;
+  }> = [];
+
+  const { createServerApp } = await import('../../server.ts');
+  const app = createServerApp({
+    evaluateTechnicianApplicationWithAi: async (input) => ({
+      summary: `Evaluación IA completada (${input.totalScore}/100) para modalidad ${input.modality}.`,
+    }),
+    onTechnicianOnboardingEmailSent: (event) => {
+      sentOnboardingEmails.push(event);
+    },
+  });
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Passing applicant (part_time + optional certification + passing answers) -> auto-approved + single-use token email
+    const passRes = await fetch(`${baseUrl}/api/technicians/apply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        full_name: 'Valeria Ortega',
+        email: 'valeria.tech@example.com',
+        country: 'EC',
+        birth_date: '1993-07-19',
+        modality: 'half_time',
+        specialties: ['Windows & BSOD', 'Redes & VPN'],
+        certifications: 'CompTIA A+',
+        nda_accepted: true,
+        nda_signed_name: 'Valeria Ortega',
+        answers: TECH_ASSESSMENT_ANSWER_KEY,
+      }),
+    });
+    assert.equal(passRes.status, 201);
+    const passJson = (await passRes.json()) as {
+      application: {
+        status: string;
+        recommendation: string;
+        total_score: number;
+        email_delivery_status: string;
+      };
+    };
+    assert.equal(passJson.application.recommendation, 'recommended_approve');
+    assert.equal(passJson.application.status, 'approved');
+    assert.equal(passJson.application.total_score, 100);
+
+    const approvedEmail = sentOnboardingEmails.find(
+      (e) => e.to === 'valeria.tech@example.com' && e.decision === 'approved'
+    );
+    assert.ok(approvedEmail?.registerUrl);
+    const inviteToken = new URL(approvedEmail.registerUrl!).searchParams.get('token');
+    assert.ok(inviteToken && inviteToken.length >= 48);
+
+    // 2. Single-use token validates -> registers -> second use rejected
+    const checkInvite = await fetch(`${baseUrl}/api/technicians/invite/${inviteToken}`);
+    assert.equal(checkInvite.status, 200);
+
+    const regRes = await fetch(`${baseUrl}/api/technicians/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        token: inviteToken,
+        password: 'TechPass2026!',
+        confirmNda: true,
+      }),
+    });
+    assert.ok(regRes.status === 200 || regRes.status === 201);
+
+    const reuseInvite = await fetch(`${baseUrl}/api/technicians/invite/${inviteToken}`);
+    assert.ok(reuseInvite.status === 409 || reuseInvite.status === 410);
+
+    // 3. Failing applicant -> auto-rejected + rejection email
+    const failRes = await fetch(`${baseUrl}/api/technicians/apply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        full_name: 'Aspirante Sin Base',
+        email: 'fail.tech@example.com',
+        country: 'EC',
+        birth_date: '1994-02-10',
+        modality: 'full_time',
+        specialties: ['Windows & BSOD'],
+        nda_accepted: true,
+        nda_signed_name: 'Aspirante Sin Base',
+        answers: {},
+      }),
+    });
+    assert.equal(failRes.status, 201);
+    const failJson = (await failRes.json()) as {
+      application: { status: string; recommendation: string };
+    };
+    assert.equal(failJson.application.recommendation, 'recommended_reject');
+    assert.equal(failJson.application.status, 'rejected');
+    assert.ok(
+      sentOnboardingEmails.some(
+        (e) => e.to === 'fail.tech@example.com' && e.decision === 'rejected'
+      )
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Fase 3 HTTP: atomic ticket claim prevents concurrent technician collisions (200 vs 409) and exposes technician profile/specialty', async () => {
+  const { sandboxTickets } = await import('./services/ticketService.ts');
+  sandboxTickets.clear();
+
+  const { createServerApp } = await import('../../server.ts');
+  const app = createServerApp({
+    verifyOperatorToken: async (token: string) => {
+      if (token === 'tech-alpha') {
+        return { userId: '00000000-0000-4000-8000-000000000801', role: 'technician' };
+      }
+      if (token === 'tech-beta') {
+        return { userId: '00000000-0000-4000-8000-000000000802', role: 'technician' };
+      }
+      return null;
+    },
+  });
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const createRes = await fetch(`${baseUrl}/api/tickets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Cliente Fase 3',
+        clientEmail: 'fase3@example.com',
+        birthDate: '1989-11-02',
+        termsAccepted: true,
+        category: 'VPN y acceso remoto',
+        osType: 'Windows',
+        serviceTier: 'session_30',
+        billingMode: 'one_time',
+        description: 'VPN corporativa desconectada tras actualización.',
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = ((await createRes.json()) as {
+      ticket: { ticket_code: string; client_session_token: string };
+    }).ticket;
+
+    await fetch(`${baseUrl}/api/payments/sandbox/dispatch-webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': created.client_session_token,
+      },
+      body: JSON.stringify({
+        ticketCode: created.ticket_code,
+        action: 'authorize',
+        gateway: 'stripe',
+      }),
+    });
+
+    const [claimA, claimB] = await Promise.all([
+      fetch(`${baseUrl}/api/tickets/${created.ticket_code}/claim`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tech-alpha',
+        },
+        body: JSON.stringify({
+          technicianName: 'Carlos Mendoza',
+          technicianSpecialty: 'VPN y acceso remoto',
+        }),
+      }),
+      fetch(`${baseUrl}/api/tickets/${created.ticket_code}/claim`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tech-beta',
+        },
+        body: JSON.stringify({
+          technicianName: 'Lucía Vega',
+          technicianSpecialty: 'VPN y acceso remoto',
+        }),
+      }),
+    ]);
+
+    const statuses = [claimA.status, claimB.status].sort();
+    assert.deepEqual(statuses, [200, 409]);
+
+    const clientView = await fetch(`${baseUrl}/api/tickets/${created.ticket_code}`, {
+      headers: { 'x-ticket-token': created.client_session_token },
+    });
+    assert.equal(clientView.status, 200);
+    const clientJson = (await clientView.json()) as {
+      ticket: {
+        status: string;
+        assigned_technician_name: string | null;
+        assigned_technician_specialty: string | null;
+        assigned_technician_verified?: boolean;
+      };
+    };
+    assert.equal(clientJson.ticket.status, 'in_progress');
+    assert.ok(clientJson.ticket.assigned_technician_name);
+    assert.equal(clientJson.ticket.assigned_technician_specialty, 'VPN y acceso remoto');
+    assert.equal(clientJson.ticket.assigned_technician_verified, true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 
 
 

@@ -530,19 +530,21 @@ export function WorkforceDispatchView({
                 </div>
               )}
 
-              <label className="inline-flex items-center gap-2.5 cursor-pointer select-none px-3.5 py-2 rounded-full bg-[#F8FAFC] border border-[#E5E9F2]">
+              <label className="inline-flex items-center gap-2.5 cursor-pointer select-none px-3.5 py-2 rounded-full bg-[#F8FAFC] border border-[#E5E9F2] min-h-[40px]">
                 <input
                   type="checkbox"
+                  data-testid="tech-online-toggle"
                   checked={currentMember.accepting_requests}
                   onChange={(e) =>
                     onUpdateAvailability(currentMember.id, {
                       accepting_requests: e.target.checked,
+                      availability_status: e.target.checked ? 'available' : 'offline',
                     })
                   }
                   className="w-4 h-4 rounded border-slate-300 text-[#2563EB] focus:ring-[#2563EB]"
                 />
                 <span className="text-xs font-semibold text-[#0F172A]">
-                  Recibir solicitudes
+                  En línea para atender incidencias
                 </span>
               </label>
             </div>

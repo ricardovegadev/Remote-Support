@@ -1746,8 +1746,23 @@ export function TechnicianApplyView({
               <p className="inline-flex items-center gap-1.5 text-slate-600 pt-1">
                 <Mail className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
                 <span>
-                  Estado actual: <strong>Pendiente de revisión</strong>. Recibirás tu enlace
-                  de alta por correo si resultas aprobado.
+                  {submittedApplication.status === 'approved' ? (
+                    <>
+                      Estado actual: <strong className="text-emerald-700">Aprobado</strong>.
+                      Enviamos a tu correo un enlace único de un solo uso para completar tu
+                      registro.
+                    </>
+                  ) : submittedApplication.status === 'rejected' ? (
+                    <>
+                      Estado actual: <strong className="text-slate-800">No aprobado</strong>.
+                      Enviamos el detalle de tu evaluación a tu correo electrónico.
+                    </>
+                  ) : (
+                    <>
+                      Estado actual: <strong>Pendiente de revisión</strong>. Recibirás tu enlace
+                      de alta por correo si resultas aprobado.
+                    </>
+                  )}
                 </span>
               </p>
             </div>
