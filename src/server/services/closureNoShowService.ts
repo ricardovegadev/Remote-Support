@@ -10,26 +10,44 @@ import {
 } from './ticketService.ts';
 import { voidGatewayAuthorizationForExpiredTicket } from './dispatchService.ts';
 
+const HEARTBEAT_DB_PERSIST_MIN_INTERVAL_MS = 60_000;
+
 export async function recordTicketHeartbeatTimestamps(
   ticket: PayableTicket,
   role: 'client' | 'technician',
   nowIso: string
 ): Promise<void> {
+  const prevFirst =
+    role === 'client'
+      ? ticket.client_first_heartbeat_at
+      : ticket.technician_first_heartbeat_at;
+  const prevLast =
+    role === 'client'
+      ? ticket.client_last_heartbeat_at
+      : ticket.technician_last_heartbeat_at;
+
+  const nowMs = Date.parse(nowIso);
+  const prevLastMs = prevLast ? Date.parse(prevLast) : Number.NaN;
+  const shouldPersistToDb =
+    !prevFirst ||
+    !Number.isFinite(prevLastMs) ||
+    !Number.isFinite(nowMs) ||
+    nowMs - prevLastMs >= HEARTBEAT_DB_PERSIST_MIN_INTERVAL_MS;
+
   const patch: Record<string, unknown> =
     role === 'client'
       ? {
-          client_first_heartbeat_at: ticket.client_first_heartbeat_at ?? nowIso,
+          client_first_heartbeat_at: prevFirst ?? nowIso,
           client_last_heartbeat_at: nowIso,
         }
       : {
-          technician_first_heartbeat_at:
-            ticket.technician_first_heartbeat_at ?? nowIso,
+          technician_first_heartbeat_at: prevFirst ?? nowIso,
           technician_last_heartbeat_at: nowIso,
         };
 
   Object.assign(ticket, patch);
   const supabase = getSupabaseAdmin();
-  if (supabase) {
+  if (supabase && shouldPersistToDb) {
     await supabase.from('tickets').update(patch).eq('id', ticket.id);
   }
 }
