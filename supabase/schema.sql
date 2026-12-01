@@ -2483,6 +2483,73 @@ revoke all on function public.consume_ai_assistant_quota(text, text, date, integ
 grant execute on function public.consume_ai_assistant_quota(text, text, date, integer, integer, numeric, numeric)
   to service_role;
 
+-- ============================================================================
+-- Paridad ADR-08 / ADR-12 / Fase 5 / Fase 7 (2026-11-30)
+-- ============================================================================
+
+alter table public.tickets
+  add column if not exists dispatch_notified_at timestamptz,
+  add column if not exists dispatch_reminder_sent_at timestamptz,
+  add column if not exists dispatch_expired_at timestamptz,
+  add column if not exists retried_from_ticket_id uuid references public.tickets(id) on delete set null,
+  add column if not exists client_first_heartbeat_at timestamptz,
+  add column if not exists client_last_heartbeat_at timestamptz,
+  add column if not exists technician_first_heartbeat_at timestamptz,
+  add column if not exists technician_last_heartbeat_at timestamptz,
+  add column if not exists closure_evidence_verified_at timestamptz,
+  add column if not exists no_show_marked_at timestamptz,
+  add column if not exists no_show_marked_by uuid references auth.users(id) on delete set null,
+  add column if not exists no_show_reason text,
+  add column if not exists client_no_show_count integer not null default 0,
+  add column if not exists is_repeat_no_show boolean not null default false,
+  add column if not exists auto_captured_at timestamptz,
+  add column if not exists payout_available_at timestamptz;
+
+create index if not exists idx_tickets_dispatch_pending
+  on public.tickets (payment_status, status, authorized_at)
+  where assigned_to is null and payment_status = 'authorized';
+
+create index if not exists idx_tickets_autocapture_due
+  on public.tickets (auto_capture_at)
+  where status = 'pending_client_confirmation'
+    and payment_status = 'authorized'
+    and disputed_at is null;
+
+alter table public.technician_payouts
+  add column if not exists available_at timestamptz;
+
+create unique index if not exists idx_technician_payouts_ticket_unique
+  on public.technician_payouts (ticket_id)
+  where ticket_id is not null;
+
+create table if not exists public.scheduler_job_runs (
+  id uuid primary key default gen_random_uuid(),
+  job_name text not null,
+  idempotency_key text not null unique,
+  summary jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+alter table public.scheduler_job_runs enable row level security;
+revoke all on table public.scheduler_job_runs from public, anon, authenticated;
+
+create table if not exists public.client_no_show_records (
+  id uuid primary key default gen_random_uuid(),
+  client_email text not null,
+  organization_id uuid references public.organizations(id) on delete set null,
+  ticket_id uuid not null unique references public.tickets(id) on delete cascade,
+  ticket_code text not null,
+  marked_by uuid references auth.users(id) on delete set null,
+  reason text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_client_no_show_email
+  on public.client_no_show_records (lower(client_email), created_at desc);
+
+alter table public.client_no_show_records enable row level security;
+revoke all on table public.client_no_show_records from public, anon, authenticated;
+
 -- Refresca automáticamente la caché de esquema de PostgREST tras ejecutar la migración
 notify pgrst, 'reload schema';
 

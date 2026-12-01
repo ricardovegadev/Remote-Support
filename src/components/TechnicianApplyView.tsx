@@ -750,7 +750,7 @@ export function TechnicianApplyView({
               <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-3.5 leading-relaxed">
                 <strong>Nota de transparencia y condiciones de pago:</strong> La colaboración se
                 realiza bajo modalidad de <strong>contratista independiente</strong>. El porcentaje
-                de comisión (65 % / 75 % / 80 % / 85 %) se aplica estrictamente sobre el{' '}
+                de comisión ({businessConfig.commissionTiers.map((t) => `${t.commissionPercent}%`).join(' / ')}) se aplica estrictamente sobre el{' '}
                 <strong>ingreso neto de cada incidencia confirmada</strong> tras descontar la
                 comisión de la pasarela de pago (referencia:{' '}
                 <span className="tabular-nums font-medium">

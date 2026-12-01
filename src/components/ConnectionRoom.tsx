@@ -2617,6 +2617,25 @@ export function ConnectionRoom({
                           </div>
                         )}
                       </div>
+                    ) : ticket.payment_status === 'voided' ||
+                      ticket.payment_status === 'refunded' ? (
+                      <div
+                        data-testid="payment-voided-step-banner"
+                        className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1">
+                          <p className="text-sm font-semibold text-[#0B192C]">
+                            Retención liberada sin cargo · {ticket.service_tier}
+                          </p>
+                          <p className="text-xs text-slate-600">
+                            Esta solicitud no generó cobro alguno ($0.00 USD). Puedes iniciar una
+                            nueva solicitud cuando lo necesites.
+                          </p>
+                        </div>
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-white border border-slate-300 tabular-nums text-xs font-semibold text-slate-700 shrink-0 self-start sm:self-center">
+                          ANULADO · USD $0.00
+                        </span>
+                      </div>
                     ) : (
                       <div
                         data-testid="payment-confirmed-banner"
