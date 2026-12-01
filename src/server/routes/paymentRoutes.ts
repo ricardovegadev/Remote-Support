@@ -20,7 +20,10 @@ import {
   type OperatorAuthedRequest,
   type ServerAppDeps,
 } from '../core/config.ts';
-import { resolveOperatorFromRequest } from '../core/auth.ts';
+import {
+  resolveOperatorFromRequest,
+  verifyOperatorBelongsToTicketOrg,
+} from '../core/auth.ts';
 import { createRateLimiter } from '../core/rateLimit.ts';
 import { buildRequireSchedulerOidc } from '../core/schedulerAuth.ts';
 import { runAutoCaptureSweep } from '../services/autoCaptureService.ts';
@@ -965,6 +968,21 @@ export function createPaymentRouter({
           });
           return;
         }
+        const supabaseForOrg = getSupabaseAdmin();
+        if (supabaseForOrg) {
+          const sameOrg = await verifyOperatorBelongsToTicketOrg(
+            supabaseForOrg,
+            opAuth.operator,
+            ticket.organization_id
+          );
+          if (!sameOrg) {
+            res.status(403).json({
+              success: false,
+              error: 'No tienes membresía activa en la organización de este ticket.',
+            });
+            return;
+          }
+        }
         authorizedActor = 'admin';
       }
     }
@@ -1283,6 +1301,22 @@ export function createPaymentRouter({
       const resolutionOutcome = rawOutcome as (typeof validOutcomes)[number];
 
       const ticket = await loadPayableTicket(ticketCode);
+      const supabaseForVoidOrg = getSupabaseAdmin();
+      if (ticket && supabaseForVoidOrg) {
+        const operator = (req as OperatorAuthedRequest).operator!;
+        const sameOrg = await verifyOperatorBelongsToTicketOrg(
+          supabaseForVoidOrg,
+          operator,
+          ticket.organization_id
+        );
+        if (!sameOrg) {
+          res.status(403).json({
+            success: false,
+            error: 'No tienes membresía activa en la organización de este ticket.',
+          });
+          return;
+        }
+      }
       const nowIso = new Date().toISOString();
       if (ticket?.payment_status === 'paid') {
         res.status(409).json({

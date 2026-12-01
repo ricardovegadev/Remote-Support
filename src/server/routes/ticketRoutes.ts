@@ -69,7 +69,10 @@ import {
   type ServerAppDeps,
   type ServerOperatorRole,
 } from '../core/config.ts';
-import { resolveOperatorFromRequest } from '../core/auth.ts';
+import {
+  resolveOperatorFromRequest,
+  verifyOperatorBelongsToTicketOrg,
+} from '../core/auth.ts';
 import { createRateLimiter } from '../core/rateLimit.ts';
 import { normalizeCategoryForOs } from '../services/geminiService.ts';
 import {
@@ -717,13 +720,19 @@ export function createTicketRouter({
           });
           return;
         }
+        const isOrgMember = await verifyOperatorBelongsToTicketOrg(
+          supabase,
+          (req as OperatorAuthedRequest).operator!,
+          ticketRow.organization_id
+        );
         const isAllowedOperator =
-          operatorRole === 'owner' ||
-          operatorRole === 'admin' ||
-          operatorRole === 'supervisor' ||
-          (operatorUserId &&
-            (ticketRow.assigned_technician_id === operatorUserId ||
-              ticketRow.assigned_to === operatorUserId));
+          isOrgMember &&
+          (operatorRole === 'owner' ||
+            operatorRole === 'admin' ||
+            operatorRole === 'supervisor' ||
+            (operatorUserId &&
+              (ticketRow.assigned_technician_id === operatorUserId ||
+                ticketRow.assigned_to === operatorUserId)));
         if (!isAllowedOperator) {
           res.status(403).json({
             success: false,
@@ -1120,13 +1129,19 @@ export function createTicketRouter({
           res.status(404).json({ success: false, error: 'Ticket no encontrado.' });
           return;
         }
+        const isOrgMember = await verifyOperatorBelongsToTicketOrg(
+          supabase,
+          (req as OperatorAuthedRequest).operator!,
+          ticketRow.organization_id
+        );
         const isAllowedOperator =
-          operatorRole === 'owner' ||
-          operatorRole === 'admin' ||
-          operatorRole === 'supervisor' ||
-          (operatorUserId &&
-            (ticketRow.assigned_technician_id === operatorUserId ||
-              ticketRow.assigned_to === operatorUserId));
+          isOrgMember &&
+          (operatorRole === 'owner' ||
+            operatorRole === 'admin' ||
+            operatorRole === 'supervisor' ||
+            (operatorUserId &&
+              (ticketRow.assigned_technician_id === operatorUserId ||
+                ticketRow.assigned_to === operatorUserId)));
         if (!isAllowedOperator) {
           res.status(403).json({
             success: false,
@@ -1402,13 +1417,19 @@ export function createTicketRouter({
           });
           return;
         }
+        const isOrgMember = await verifyOperatorBelongsToTicketOrg(
+          supabase,
+          (req as OperatorAuthedRequest).operator!,
+          ticketRow.organization_id
+        );
         const isAllowedOperator =
-          operatorRole === 'owner' ||
-          operatorRole === 'admin' ||
-          operatorRole === 'supervisor' ||
-          (operatorUserId &&
-            (ticketRow.assigned_technician_id === operatorUserId ||
-              ticketRow.assigned_to === operatorUserId));
+          isOrgMember &&
+          (operatorRole === 'owner' ||
+            operatorRole === 'admin' ||
+            operatorRole === 'supervisor' ||
+            (operatorUserId &&
+              (ticketRow.assigned_technician_id === operatorUserId ||
+                ticketRow.assigned_to === operatorUserId)));
         if (!isAllowedOperator) {
           res.status(403).json({
             success: false,
@@ -2987,6 +3008,21 @@ export function createTicketRouter({
         const operator = (req as OperatorAuthedRequest).operator;
         const operatorRole = operator?.role ?? 'technician';
         const operatorUserId = operator?.userId ?? null;
+        const supabaseForOrg = getSupabaseAdmin();
+        if (supabaseForOrg) {
+          const isOrgMember = await verifyOperatorBelongsToTicketOrg(
+            supabaseForOrg,
+            operator!,
+            ticket.organization_id
+          );
+          if (!isOrgMember) {
+            res.status(403).json({
+              success: false,
+              error: 'No tienes membresía activa en la organización de este ticket.',
+            });
+            return;
+          }
+        }
         const isAllowedOperator =
           operatorRole === 'owner' ||
           operatorRole === 'admin' ||
@@ -3102,6 +3138,21 @@ export function createTicketRouter({
         const operator = (req as OperatorAuthedRequest).operator;
         const operatorRole = operator?.role ?? 'technician';
         const operatorUserId = operator?.userId ?? null;
+        const supabaseForOrg = getSupabaseAdmin();
+        if (supabaseForOrg) {
+          const isOrgMember = await verifyOperatorBelongsToTicketOrg(
+            supabaseForOrg,
+            operator!,
+            ticket.organization_id
+          );
+          if (!isOrgMember) {
+            res.status(403).json({
+              success: false,
+              error: 'No tienes membresía activa en la organización de este ticket.',
+            });
+            return;
+          }
+        }
         const isAllowedOperator =
           operatorRole === 'owner' ||
           operatorRole === 'admin' ||
@@ -3209,14 +3260,36 @@ export function createTicketRouter({
 
         const supabase = getSupabaseAdmin();
         if (supabase) {
-          const { data: rpcData, error: rpcErr } = await supabase.rpc(
-            'claim_ticket_atomically',
-            {
-              p_ticket_id: ticket.id,
-              p_tech_id: techUserId,
-            }
+          const isOrgMember = await verifyOperatorBelongsToTicketOrg(
+            supabase,
+            operator!,
+            ticket.organization_id
           );
-          if (rpcErr || !rpcData) {
+          if (!isOrgMember) {
+            res.status(403).json({
+              success: false,
+              error: 'No tienes membresía activa en la organización de este ticket.',
+            });
+            return;
+          }
+          const { data: claimedRow, error: claimErr } = await supabase
+            .from('tickets')
+            .update({
+              assigned_to: techUserId,
+              assigned_technician_id: techUserId,
+              assigned_technician_name: techName,
+              assigned_technician_specialty: techSpecialty,
+              claimed_at: nowIso,
+              status: 'in_progress',
+            })
+            .eq('id', ticket.id)
+            .is('assigned_to', null)
+            .is('assigned_technician_id', null)
+            .eq('status', 'ready_to_connect')
+            .eq('payment_status', 'authorized')
+            .select('*')
+            .maybeSingle();
+          if (claimErr || !claimedRow) {
             res.status(409).json({
               success: false,
               error: 'Otro especialista ya aceptó esta solicitud.',
@@ -3224,7 +3297,7 @@ export function createTicketRouter({
             return;
           }
           const updated = await loadTicketByCodeOrId(ticket.ticket_code);
-          res.json({ success: true, ticket: updated ?? rpcData });
+          res.json({ success: true, ticket: updated ?? claimedRow });
           return;
         }
 

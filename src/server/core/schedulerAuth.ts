@@ -113,9 +113,18 @@ export function buildRequireSchedulerOidc(deps?: ServerAppDeps) {
       }
     }
 
-    if (!isProduction && !process.env.SCHEDULER_OIDC_AUDIENCE?.trim()) {
-      // Fuera de producción sin audiencia OIDC configurada: rechaza si no hay verificador inyectado
-      // a menos que sea una invocación explícita con token OIDC real.
+    if (
+      isProduction &&
+      (!process.env.SCHEDULER_OIDC_AUDIENCE?.trim() ||
+        !process.env.SCHEDULER_SERVICE_ACCOUNT_EMAIL?.trim())
+    ) {
+      serverTelemetryMetrics.rbacDeniedCount += 1;
+      res.status(503).json({
+        success: false,
+        error:
+          'Configuración OIDC de Cloud Scheduler incompleta en producción (SCHEDULER_OIDC_AUDIENCE y SCHEDULER_SERVICE_ACCOUNT_EMAIL obligatorios).',
+      });
+      return;
     }
 
     const verified = await verifyGoogleOidcTokenViaTokenInfo(bearerToken);

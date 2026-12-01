@@ -152,6 +152,34 @@ export async function resolveOperatorFromRequest(
   }
 }
 
+export async function verifyOperatorBelongsToTicketOrg(
+  supabase: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  operator: { userId: string; role: ServerOperatorRole },
+  ticketOrganizationId: string | null | undefined
+): Promise<boolean> {
+  if (!ticketOrganizationId || !isValidUuid(ticketOrganizationId)) {
+    return false;
+  }
+  const { data: membership } = await supabase
+    .from('organization_members')
+    .select('id')
+    .eq('organization_id', ticketOrganizationId)
+    .eq('user_id', operator.userId)
+    .eq('status', 'active')
+    .maybeSingle();
+  if (membership) return true;
+
+  if (operator.role === 'owner') {
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', operator.userId)
+      .maybeSingle();
+    if (profile?.role === 'admin') return true;
+  }
+  return false;
+}
+
 export function buildRequireOperatorAuth(deps?: ServerAppDeps) {
   return async (
     req: express.Request,

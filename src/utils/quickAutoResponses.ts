@@ -4,7 +4,7 @@ import type {
   ServiceTier,
   SupportedLanguage,
 } from '../types/support';
-import { getOsCompatibleCategory } from './ticketLogic';
+import { getOsCompatibleCategory, getServiceTierPriceUsd } from './ticketLogic';
 
 export type QuickStarterId =
   | 'outlook'
@@ -130,7 +130,7 @@ const QUICK_AUTO_RESPONSE_CATALOG: Record<QuickStarterId, QuickAutoResponseTempl
           label: 'Pide activación',
           action: 'follow_up',
           inlineResponse:
-            'Entendido: requiere resincronizar la licencia y caché de credenciales de Office. Tarifa fija Express ($15 USD) lista.',
+            `Entendido: requiere resincronizar la licencia y caché de credenciales de Office. Tarifa base ($${getServiceTierPriceUsd('session_30')} USD) lista.`,
         },
         {
           id: 'm365-fixed',
@@ -162,7 +162,7 @@ const QUICK_AUTO_RESPONSE_CATALOG: Record<QuickStarterId, QuickAutoResponseTempl
           label: 'Asks to activate',
           action: 'follow_up',
           inlineResponse:
-            'Understood: your Office credential cache needs resyncing. Express fixed rate ($15 USD) covers this cleanly.',
+            `Understood: your Office credential cache needs resyncing. Base session ($${getServiceTierPriceUsd('session_30')} USD) covers this cleanly.`,
         },
         {
           id: 'm365-fixed',
@@ -268,7 +268,7 @@ const QUICK_AUTO_RESPONSE_CATALOG: Record<QuickStarterId, QuickAutoResponseTempl
           label: 'Disco/CPU al 100%',
           action: 'follow_up',
           inlineResponse:
-            'Caso típico de Optimización ($29 USD): limpiamos procesos en segundo plano, inicio y actualizaciones en 1 sesión.',
+            `Caso típico de sesión media ($${getServiceTierPriceUsd('session_50')} USD): limpiamos procesos en segundo plano, inicio y actualizaciones en 1 sesión.`,
         },
         {
           id: 'slow-fixed',
@@ -300,7 +300,7 @@ const QUICK_AUTO_RESPONSE_CATALOG: Record<QuickStarterId, QuickAutoResponseTempl
           label: 'Disk/CPU near 100%',
           action: 'follow_up',
           inlineResponse:
-            'Ideal for our Optimization tier ($29 USD): full cleanup of startup bloat, services, and updates in one session.',
+            `Ideal for our standard optimization session ($${getServiceTierPriceUsd('session_50')} USD): full cleanup of startup bloat, services, and updates in one session.`,
         },
         {
           id: 'slow-fixed',
