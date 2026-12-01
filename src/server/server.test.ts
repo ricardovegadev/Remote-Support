@@ -3444,6 +3444,112 @@ test('Fase 2 HTTP: technician onboarding AI evaluation auto-sends single-use inv
   }
 });
 
+test('Fase 3 HTTP: atomic ticket claim prevents concurrent technician collisions (200 vs 409) and exposes technician profile/specialty', async () => {
+  const { sandboxTickets } = await import('./services/ticketService.ts');
+  sandboxTickets.clear();
+
+  const { createServerApp } = await import('../../server.ts');
+  const app = createServerApp({
+    verifyOperatorToken: async (token: string) => {
+      if (token === 'tech-alpha') {
+        return { userId: '00000000-0000-4000-8000-000000000801', role: 'technician' };
+      }
+      if (token === 'tech-beta') {
+        return { userId: '00000000-0000-4000-8000-000000000802', role: 'technician' };
+      }
+      return null;
+    },
+  });
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const createRes = await fetch(`${baseUrl}/api/tickets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Cliente Fase 3',
+        clientEmail: 'fase3@example.com',
+        birthDate: '1989-11-02',
+        termsAccepted: true,
+        category: 'VPN y acceso remoto',
+        osType: 'Windows',
+        serviceTier: 'session_30',
+        billingMode: 'one_time',
+        description: 'VPN corporativa desconectada tras actualización.',
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = ((await createRes.json()) as {
+      ticket: { ticket_code: string; client_session_token: string };
+    }).ticket;
+
+    await fetch(`${baseUrl}/api/payments/sandbox/dispatch-webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ticket-token': created.client_session_token,
+      },
+      body: JSON.stringify({
+        ticketCode: created.ticket_code,
+        action: 'authorize',
+        gateway: 'stripe',
+      }),
+    });
+
+    const [claimA, claimB] = await Promise.all([
+      fetch(`${baseUrl}/api/tickets/${created.ticket_code}/claim`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tech-alpha',
+        },
+        body: JSON.stringify({
+          technicianName: 'Carlos Mendoza',
+          technicianSpecialty: 'VPN y acceso remoto',
+        }),
+      }),
+      fetch(`${baseUrl}/api/tickets/${created.ticket_code}/claim`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tech-beta',
+        },
+        body: JSON.stringify({
+          technicianName: 'Lucía Vega',
+          technicianSpecialty: 'VPN y acceso remoto',
+        }),
+      }),
+    ]);
+
+    const statuses = [claimA.status, claimB.status].sort();
+    assert.deepEqual(statuses, [200, 409]);
+
+    const clientView = await fetch(`${baseUrl}/api/tickets/${created.ticket_code}`, {
+      headers: { 'x-ticket-token': created.client_session_token },
+    });
+    assert.equal(clientView.status, 200);
+    const clientJson = (await clientView.json()) as {
+      ticket: {
+        status: string;
+        assigned_technician_name: string | null;
+        assigned_technician_specialty: string | null;
+        assigned_technician_verified?: boolean;
+      };
+    };
+    assert.equal(clientJson.ticket.status, 'in_progress');
+    assert.ok(clientJson.ticket.assigned_technician_name);
+    assert.equal(clientJson.ticket.assigned_technician_specialty, 'VPN y acceso remoto');
+    assert.equal(clientJson.ticket.assigned_technician_verified, true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 
 
 

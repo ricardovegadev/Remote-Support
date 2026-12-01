@@ -3170,5 +3170,98 @@ export function createTicketRouter({
     }
   );
 
+  // Fase 3: Asignación atómica de ticket por especialista (anti-colisión)
+  router.post(
+    '/api/tickets/:code/claim',
+    createRateLimiter(30, 60_000),
+    requireOperatorAuth,
+    async (req, res) => {
+      try {
+        const rawCode = String(req.params.code ?? '').trim();
+        const ticket = await loadTicketByCodeOrId(rawCode);
+        if (!ticket) {
+          res.status(404).json({ success: false, error: 'Ticket no encontrado.' });
+          return;
+        }
+        const operator = (req as OperatorAuthedRequest).operator;
+        const techUserId = operator?.userId ?? null;
+        if (!techUserId) {
+          res.status(401).json({ success: false, error: 'Se requiere sesión de técnico.' });
+          return;
+        }
+        if (ticket.payment_status !== 'authorized') {
+          res.status(409).json({
+            success: false,
+            error: 'Solo se pueden aceptar tickets con pre-autorización vigente.',
+          });
+          return;
+        }
+
+        const techName =
+          typeof req.body?.technicianName === 'string' && req.body.technicianName.trim()
+            ? req.body.technicianName.trim().slice(0, 120)
+            : 'Especialista verificado';
+        const techSpecialty =
+          typeof req.body?.technicianSpecialty === 'string' && req.body.technicianSpecialty.trim()
+            ? req.body.technicianSpecialty.trim().slice(0, 120)
+            : ticket.category;
+        const nowIso = new Date().toISOString();
+
+        const supabase = getSupabaseAdmin();
+        if (supabase) {
+          const { data: rpcData, error: rpcErr } = await supabase.rpc(
+            'claim_ticket_atomically',
+            {
+              p_ticket_id: ticket.id,
+              p_tech_id: techUserId,
+            }
+          );
+          if (rpcErr || !rpcData) {
+            res.status(409).json({
+              success: false,
+              error: 'Otro especialista ya aceptó esta solicitud.',
+            });
+            return;
+          }
+          const updated = await loadTicketByCodeOrId(ticket.ticket_code);
+          res.json({ success: true, ticket: updated ?? rpcData });
+          return;
+        }
+
+        if (ticket.assigned_to || ticket.assigned_technician_id || ticket.status !== 'ready_to_connect') {
+          res.status(409).json({
+            success: false,
+            error: 'Otro especialista ya aceptó esta solicitud.',
+          });
+          return;
+        }
+
+        ticket.assigned_to = techUserId;
+        ticket.assigned_technician_id = techUserId;
+        ticket.assigned_technician_name = techName;
+        ticket.assigned_technician_specialty = techSpecialty;
+        ticket.claimed_at = nowIso;
+        ticket.status = 'in_progress';
+
+        sandboxAuditLogs.unshift({
+          id: randomUUID(),
+          organization_id: ticket.organization_id,
+          actor_type: 'technician',
+          actor_label: techName,
+          action: `Reclamó atómicamente el ticket ${ticket.ticket_code}`,
+          target_ref: ticket.ticket_code,
+          created_at: nowIso,
+        });
+
+        res.json({ success: true, ticket });
+      } catch {
+        res.status(500).json({
+          success: false,
+          error: 'Error procesando la asignación atómica del ticket.',
+        });
+      }
+    }
+  );
+
   return { router, runReconnectionSweep };
 }
