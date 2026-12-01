@@ -561,47 +561,56 @@ export default function App() {
 
     syncFromRemote(true);
 
-    const unsubscribe = supportAdapter.subscribeRealtime(() => {
-      if (!isSupabaseConfigured()) {
-        const nextTickets = supportAdapter.loadTickets();
-        const nextMessages = supportAdapter.loadMessages();
-        const nextMembers = supportAdapter.loadMembers();
-        const nextOrgs = supportAdapter.loadOrganizations();
-        setTickets((prev) =>
-          haveTicketsChanged(prev, nextTickets) ? nextTickets : prev
-        );
-        setMessages((prev) =>
-          haveRecordsChanged(prev, nextMessages) ? nextMessages : prev
-        );
-        setMembers((prev) =>
-          haveRecordsChanged(prev, nextMembers) ? nextMembers : prev
-        );
-        setOrganizations((prev) =>
-          haveRecordsChanged(prev, nextOrgs) ? nextOrgs : prev
-        );
-      }
+    const hasOperatorSession = Boolean(currentUser && currentUser.role !== 'client');
+    const unsubscribe = supportAdapter.subscribeRealtime(
+      () => {
+        if (!isSupabaseConfigured()) {
+          const nextTickets = supportAdapter.loadTickets();
+          const nextMessages = supportAdapter.loadMessages();
+          const nextMembers = supportAdapter.loadMembers();
+          const nextOrgs = supportAdapter.loadOrganizations();
+          setTickets((prev) =>
+            haveTicketsChanged(prev, nextTickets) ? nextTickets : prev
+          );
+          setMessages((prev) =>
+            haveRecordsChanged(prev, nextMessages) ? nextMessages : prev
+          );
+          setMembers((prev) =>
+            haveRecordsChanged(prev, nextMembers) ? nextMembers : prev
+          );
+          setOrganizations((prev) =>
+            haveRecordsChanged(prev, nextOrgs) ? nextOrgs : prev
+          );
+        }
 
-      const nextDevices = supportAdapter.loadDevices();
-      const nextSessions = supportAdapter.loadSessions();
-      const nextAiAgents = supportAdapter.loadAiAgents();
-      const nextAuditLogs = supportAdapter.loadAuditLogs();
-      setDevices((prev) =>
-        haveRecordsChanged(prev, nextDevices) ? nextDevices : prev
-      );
-      setSessions((prev) =>
-        haveRecordsChanged(prev, nextSessions) ? nextSessions : prev
-      );
-      setAiAgents((prev) =>
-        haveRecordsChanged(prev, nextAiAgents) ? nextAiAgents : prev
-      );
-      setAuditLogs((prev) =>
-        haveRecordsChanged(prev, nextAuditLogs) ? nextAuditLogs : prev
-      );
+        const nextDevices = supportAdapter.loadDevices();
+        const nextSessions = supportAdapter.loadSessions();
+        const nextAiAgents = supportAdapter.loadAiAgents();
+        const nextAuditLogs = supportAdapter.loadAuditLogs();
+        setDevices((prev) =>
+          haveRecordsChanged(prev, nextDevices) ? nextDevices : prev
+        );
+        setSessions((prev) =>
+          haveRecordsChanged(prev, nextSessions) ? nextSessions : prev
+        );
+        setAiAgents((prev) =>
+          haveRecordsChanged(prev, nextAiAgents) ? nextAiAgents : prev
+        );
+        setAuditLogs((prev) =>
+          haveRecordsChanged(prev, nextAuditLogs) ? nextAuditLogs : prev
+        );
 
-      if (isSupabaseConfigured()) {
-        syncFromRemote(false);
+        if (isSupabaseConfigured()) {
+          syncFromRemote(false);
+        }
+      },
+      {
+        enabled: Boolean(activeTicketCode || hasOperatorSession),
+        ticketCode: activeTicketCode,
+        isOperator: hasOperatorSession,
+        debounceMs: 2000,
       }
-    });
+    );
 
     const supabase = supabaseEnabled ? getSupabaseClient() : null;
     const hydrateSessionUser = async (
@@ -648,13 +657,12 @@ export default function App() {
           }
           if (
             session?.user &&
-            (event === 'INITIAL_SESSION' ||
-              event === 'SIGNED_IN' ||
-              event === 'TOKEN_REFRESHED' ||
-              event === 'USER_UPDATED')
+            (event === 'SIGNED_IN' || event === 'USER_UPDATED')
           ) {
             void hydrateSessionUser(session.user);
             syncFromRemote(false);
+          } else if (session?.user && event === 'INITIAL_SESSION') {
+            void hydrateSessionUser(session.user);
           }
         }).data.subscription
       : null;
@@ -665,7 +673,7 @@ export default function App() {
       authSubscription?.unsubscribe();
       unsubscribe();
     };
-  }, [activeTicketCode]);
+  }, [activeTicketCode, currentUser?.id, currentUser?.role]);
 
   const scrollToElement = (elementId: string) => {
     window.requestAnimationFrame(() => {

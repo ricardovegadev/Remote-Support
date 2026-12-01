@@ -1050,6 +1050,8 @@ export function haveRecordsChanged<T>(prev: T[], next: T[]): boolean {
   }
 }
 
+let cachedHumanReviewCols: boolean | null = null;
+
 export const supportAdapter = {
   isUsingDemoData(): boolean {
     return !isSupabaseConfigured() && !isProdEnv;
@@ -1716,13 +1718,14 @@ export const supportAdapter = {
         return { ok: true, data: {} };
       }
 
-      let useHumanReviewCols = false;
-      if (hasOperatorSession && typeof fetch === 'function') {
+      let useHumanReviewCols = cachedHumanReviewCols === true;
+      if (hasOperatorSession && cachedHumanReviewCols === null && typeof fetch === 'function') {
         try {
           const schemaRes = await fetch('/api/schema-status');
           if (schemaRes.ok) {
             const schemaJson = (await schemaRes.json()) as { humanReviewColumns?: boolean };
             useHumanReviewCols = schemaJson.humanReviewColumns === true;
+            cachedHumanReviewCols = useHumanReviewCols;
           }
         } catch {
           useHumanReviewCols = false;
@@ -1737,6 +1740,24 @@ export const supportAdapter = {
         ? `${baseTicketCols},human_reviewed_at,human_reviewed_by,${extendedContingencyCols}`
         : `${baseTicketCols},${extendedContingencyCols}`;
 
+      const cleanScopedTicketCode =
+        !hasOperatorSession && options?.ticketCode
+          ? options.ticketCode.trim().toUpperCase()
+          : null;
+
+      const ticketsSelectQuery = cleanScopedTicketCode
+        ? client
+            .from('tickets')
+            .select(selectedTicketCols)
+            .eq('ticket_code', cleanScopedTicketCode)
+            .limit(1)
+        : client
+            .from('tickets')
+            .select(selectedTicketCols)
+            .order('created_at', { ascending: false })
+            .order('ticket_code', { ascending: false })
+            .limit(150);
+
       const [
         initialTicketsQuery,
         unassignedPoolQuery,
@@ -1749,15 +1770,15 @@ export const supportAdapter = {
         aiAgentsQuery,
         auditLogsQuery,
       ] = await Promise.all([
-        client
-          .from('tickets')
-          .select(selectedTicketCols)
-          .order('created_at', { ascending: false })
-          .order('ticket_code', { ascending: false }),
+        ticketsSelectQuery,
         hasOperatorSession
           ? client.rpc('get_unassigned_ticket_pool')
           : Promise.resolve({ data: null, error: null }),
-        client.from('ticket_messages').select('*').order('created_at', { ascending: true }),
+        client
+          .from('ticket_messages')
+          .select('*')
+          .order('created_at', { ascending: true })
+          .limit(300),
         hasOperatorSession
           ? client.from('organizations').select('*').order('created_at', { ascending: true })
           : Promise.resolve({ data: null, error: null }),
@@ -1768,10 +1789,10 @@ export const supportAdapter = {
           ? client.from('technician_profiles').select('*')
           : Promise.resolve({ data: null, error: null }),
         hasOperatorSession
-          ? client.from('client_devices').select('*').order('last_seen_at', { ascending: false })
+          ? client.from('client_devices').select('*').order('last_seen_at', { ascending: false }).limit(150)
           : Promise.resolve({ data: null, error: null }),
         hasOperatorSession
-          ? client.from('remote_sessions').select('*').order('started_at', { ascending: false })
+          ? client.from('remote_sessions').select('*').order('started_at', { ascending: false }).limit(150)
           : Promise.resolve({ data: null, error: null }),
         hasOperatorSession
           ? client.from('ai_agents_config').select('*').order('agent_key', { ascending: true })
@@ -3101,7 +3122,15 @@ export const supportAdapter = {
     return next;
   },
 
-  subscribeRealtime(onRefresh: () => void): () => void {
+  subscribeRealtime(
+    onRefresh: () => void,
+    options?: {
+      enabled?: boolean;
+      ticketCode?: string | null;
+      isOperator?: boolean;
+      debounceMs?: number;
+    }
+  ): () => void {
     const cleanups: Array<() => void> = [];
 
     if (typeof window !== 'undefined') {
@@ -3130,33 +3159,60 @@ export const supportAdapter = {
       }
     }
 
-    const supabase = getSupabaseClient();
+    const supabase = options?.enabled === false ? null : getSupabaseClient();
     if (supabase) {
-      const channel = supabase
-        .channel('rs365-remix-v1-realtime')
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'tickets' },
-          onRefresh
-        )
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'ticket_messages' },
-          onRefresh
-        )
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'technician_profiles' },
-          onRefresh
-        )
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'ai_agents_config' },
-          onRefresh
-        )
-        .subscribe();
+      const debounceMs = Math.max(250, options?.debounceMs ?? 2000);
+      let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+      const scheduleDebouncedRefresh = () => {
+        if (debounceTimer !== null) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          debounceTimer = null;
+          onRefresh();
+        }, debounceMs);
+      };
+
+      const cleanCode = options?.ticketCode?.trim().toUpperCase() || null;
+      const channelName = cleanCode
+        ? `rs365-room-${cleanCode}`
+        : 'rs365-operator-realtime';
+
+      let channelBuilder = supabase.channel(channelName);
+      channelBuilder = channelBuilder.on(
+        'postgres_changes',
+        cleanCode && !options?.isOperator
+          ? {
+              event: '*',
+              schema: 'public',
+              table: 'tickets',
+              filter: `ticket_code=eq.${cleanCode}`,
+            }
+          : { event: '*', schema: 'public', table: 'tickets' },
+        scheduleDebouncedRefresh
+      );
+      channelBuilder = channelBuilder.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'ticket_messages' },
+        scheduleDebouncedRefresh
+      );
+
+      if (options?.isOperator || !cleanCode) {
+        channelBuilder = channelBuilder
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'technician_profiles' },
+            scheduleDebouncedRefresh
+          )
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'ai_agents_config' },
+            scheduleDebouncedRefresh
+          );
+      }
+
+      const channel = channelBuilder.subscribe();
 
       cleanups.push(() => {
+        if (debounceTimer !== null) clearTimeout(debounceTimer);
         void supabase.removeChannel(channel);
       });
     }
