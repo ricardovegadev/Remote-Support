@@ -1057,7 +1057,49 @@ export type RealtimeSyncScope =
   | 'profiles'
   | 'ai_agents';
 
+const STATIC_CACHE_TTL_MS = 5 * 60_000;
 let cachedHumanReviewCols: boolean | null = null;
+let unassignedPoolRpcAvailable: boolean | null = null;
+const staticTableLastFetchMs = {
+  organizations: 0,
+  profiles: 0,
+  ai_agents: 0,
+};
+
+const TICKET_MESSAGE_COLS = 'id,ticket_id,sender_role,message,created_at';
+const ORGANIZATION_COLS =
+  'id,name,slug,plan_tier,dispatch_mode,rustdesk_relay_domain,payment_gateway,ai_credits_monthly,ai_credits_used,subscription_auto_renew,subscription_canceled_at,created_at';
+const ORG_MEMBER_COLS =
+  'id,organization_id,user_id,full_name,email,member_type,role,agreed_ticket_rate_usd,status,created_at';
+const TECH_PROFILE_COLS =
+  'user_id,organization_id,full_name,email,availability_status,specialties,accepting_requests,rating,is_verified,active_sessions_count,updated_at';
+const CLIENT_DEVICE_COLS =
+  'id,organization_id,client_name,client_email,device_name,os_type,rustdesk_id,agent_type,plan_name,is_online,last_seen_at';
+const REMOTE_SESSION_COLS =
+  'id,organization_id,ticket_code,client_name,technician_name,rustdesk_id,agent_type,status,started_at,ended_at,duration_minutes';
+const AI_AGENT_COLS =
+  'id,organization_id,agent_key,agent_name,role_description,is_enabled,governance_rules,credits_used';
+const AUDIT_LOG_COLS =
+  'id,organization_id,actor_type,actor_label,action,target_ref,created_at';
+const SERVICE_PLAN_COLS =
+  'id,slug,name,plan_group,regular_price_usd,promo_price_usd,sla_minutes,tier_min_volume,tier_max_volume,features,is_active';
+const COMMISSION_RULE_COLS =
+  'id,member_type,min_monthly_tickets,max_monthly_tickets,commission_percent,is_active';
+const BEHAVIORAL_EVENT_COLS =
+  'id,event_type,route,element_id,element_label,metadata,created_at';
+
+function isMissingRpcError(err: { code?: string; message?: string; status?: number } | null | undefined): boolean {
+  if (!err) return false;
+  const code = String(err.code ?? '').toUpperCase();
+  const msg = String(err.message ?? '').toLowerCase();
+  return (
+    err.status === 404 ||
+    code === 'PGRST202' ||
+    code === '42883' ||
+    msg.includes('could not find the function') ||
+    msg.includes('not found')
+  );
+}
 
 export const supportAdapter = {
   isUsingDemoData(): boolean {
@@ -1692,6 +1734,15 @@ export const supportAdapter = {
     ticketCode?: string;
     ticketId?: string;
     scope?: RealtimeSyncScope;
+    includeAdminTables?: boolean;
+    pagination?: {
+      ticketsLimit?: number;
+      ticketsOffset?: number;
+      messagesLimit?: number;
+      auditLogsLimit?: number;
+      sessionsLimit?: number;
+      devicesLimit?: number;
+    };
   }): Promise<
     AdapterResult<{
       tickets?: SupportTicket[];
@@ -1750,11 +1801,35 @@ export const supportAdapter = {
         : `${baseTicketCols},${extendedContingencyCols}`;
 
       const syncScope: RealtimeSyncScope = options?.scope ?? 'full';
+      const nowMs = Date.now();
+      const allowAdminTables =
+        hasOperatorSession && options?.includeAdminTables !== false;
       const fetchTickets = syncScope === 'full' || syncScope === 'tickets';
       const fetchMessages = syncScope === 'full' || syncScope === 'messages';
-      const fetchProfiles = syncScope === 'full' || syncScope === 'profiles';
-      const fetchAiAgents = syncScope === 'full' || syncScope === 'ai_agents';
-      const fetchFullOnly = syncScope === 'full';
+      const forceProfiles = syncScope === 'profiles';
+      const forceAiAgents = syncScope === 'ai_agents';
+      const fetchOrgs =
+        allowAdminTables &&
+        syncScope === 'full' &&
+        nowMs - staticTableLastFetchMs.organizations >= STATIC_CACHE_TTL_MS;
+      const fetchProfiles =
+        allowAdminTables &&
+        (forceProfiles ||
+          (syncScope === 'full' &&
+            nowMs - staticTableLastFetchMs.profiles >= STATIC_CACHE_TTL_MS));
+      const fetchAiAgents =
+        allowAdminTables &&
+        (forceAiAgents ||
+          (syncScope === 'full' &&
+            nowMs - staticTableLastFetchMs.ai_agents >= STATIC_CACHE_TTL_MS));
+      const fetchHeavyOpsTables = allowAdminTables && syncScope === 'full';
+
+      const ticketsLimit = Math.max(1, Math.min(100, options?.pagination?.ticketsLimit ?? 50));
+      const ticketsOffset = Math.max(0, options?.pagination?.ticketsOffset ?? 0);
+      const messagesLimit = Math.max(1, Math.min(200, options?.pagination?.messagesLimit ?? 100));
+      const auditLogsLimit = Math.max(1, Math.min(100, options?.pagination?.auditLogsLimit ?? 50));
+      const sessionsLimit = Math.max(1, Math.min(100, options?.pagination?.sessionsLimit ?? 50));
+      const devicesLimit = Math.max(1, Math.min(100, options?.pagination?.devicesLimit ?? 50));
 
       const cleanScopedTicketCode =
         !hasOperatorSession && options?.ticketCode
@@ -1774,22 +1849,27 @@ export const supportAdapter = {
               .select(selectedTicketCols)
               .order('created_at', { ascending: false })
               .order('ticket_code', { ascending: false })
-              .limit(150);
+              .range(ticketsOffset, ticketsOffset + ticketsLimit - 1);
 
       const messagesSelectQuery = !fetchMessages
         ? Promise.resolve({ data: null, error: null })
         : !hasOperatorSession && options?.ticketId && isValidUuid(options.ticketId)
           ? client
               .from('ticket_messages')
-              .select('*')
+              .select(TICKET_MESSAGE_COLS)
               .eq('ticket_id', options.ticketId)
               .order('created_at', { ascending: true })
-              .limit(300)
+              .limit(messagesLimit)
           : client
               .from('ticket_messages')
-              .select('*')
+              .select(TICKET_MESSAGE_COLS)
               .order('created_at', { ascending: true })
-              .limit(300);
+              .limit(messagesLimit);
+
+      const shouldCallUnassignedPoolRpc =
+        hasOperatorSession &&
+        fetchTickets &&
+        unassignedPoolRpcAvailable !== false;
 
       const [
         initialTicketsQuery,
@@ -1804,32 +1884,74 @@ export const supportAdapter = {
         auditLogsQuery,
       ] = await Promise.all([
         ticketsSelectQuery,
-        hasOperatorSession && fetchTickets
+        shouldCallUnassignedPoolRpc
           ? client.rpc('get_unassigned_ticket_pool')
           : Promise.resolve({ data: null, error: null }),
         messagesSelectQuery,
-        hasOperatorSession && fetchFullOnly
-          ? client.from('organizations').select('*').order('created_at', { ascending: true })
+        fetchOrgs
+          ? client
+              .from('organizations')
+              .select(ORGANIZATION_COLS)
+              .order('created_at', { ascending: true })
+              .limit(50)
           : Promise.resolve({ data: null, error: null }),
-        hasOperatorSession && fetchProfiles
-          ? client.from('organization_members').select('*').order('created_at', { ascending: true })
+        fetchProfiles
+          ? client
+              .from('organization_members')
+              .select(ORG_MEMBER_COLS)
+              .order('created_at', { ascending: true })
+              .limit(100)
           : Promise.resolve({ data: null, error: null }),
-        hasOperatorSession && fetchProfiles
-          ? client.from('technician_profiles').select('*')
+        fetchProfiles
+          ? client
+              .from('technician_profiles')
+              .select(TECH_PROFILE_COLS)
+              .limit(100)
           : Promise.resolve({ data: null, error: null }),
-        hasOperatorSession && fetchFullOnly
-          ? client.from('client_devices').select('*').order('last_seen_at', { ascending: false }).limit(150)
+        fetchHeavyOpsTables
+          ? client
+              .from('client_devices')
+              .select(CLIENT_DEVICE_COLS)
+              .order('last_seen_at', { ascending: false })
+              .limit(devicesLimit)
           : Promise.resolve({ data: null, error: null }),
-        hasOperatorSession && fetchFullOnly
-          ? client.from('remote_sessions').select('*').order('started_at', { ascending: false }).limit(150)
+        fetchHeavyOpsTables
+          ? client
+              .from('remote_sessions')
+              .select(REMOTE_SESSION_COLS)
+              .order('started_at', { ascending: false })
+              .limit(sessionsLimit)
           : Promise.resolve({ data: null, error: null }),
-        hasOperatorSession && fetchAiAgents
-          ? client.from('ai_agents_config').select('*').order('agent_key', { ascending: true })
+        fetchAiAgents
+          ? client
+              .from('ai_agents_config')
+              .select(AI_AGENT_COLS)
+              .order('agent_key', { ascending: true })
+              .limit(20)
           : Promise.resolve({ data: null, error: null }),
-        hasOperatorSession && fetchFullOnly
-          ? client.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(200)
+        fetchHeavyOpsTables
+          ? client
+              .from('audit_logs')
+              .select(AUDIT_LOG_COLS)
+              .order('created_at', { ascending: false })
+              .limit(auditLogsLimit)
           : Promise.resolve({ data: null, error: null }),
       ]);
+
+      if (shouldCallUnassignedPoolRpc) {
+        if (isMissingRpcError(unassignedPoolQuery.error as { code?: string; message?: string; status?: number } | null)) {
+          unassignedPoolRpcAvailable = false;
+        } else if (!unassignedPoolQuery.error) {
+          unassignedPoolRpcAvailable = true;
+        }
+      }
+      if (fetchOrgs && !orgsQuery.error) staticTableLastFetchMs.organizations = nowMs;
+      if (fetchProfiles && !membersQuery.error && !techProfilesQuery.error) {
+        staticTableLastFetchMs.profiles = nowMs;
+      }
+      if (fetchAiAgents && !aiAgentsQuery.error) {
+        staticTableLastFetchMs.ai_agents = nowMs;
+      }
 
       type TicketQueryResult = {
         data: Record<string, unknown>[] | null;
@@ -3854,17 +3976,19 @@ export const supportAdapter = {
       const [plansRes, rulesRes, eventsRes] = await Promise.all([
         supabase
           .from('service_plans')
-          .select('*')
-          .order('plan_group', { ascending: true }),
+          .select(SERVICE_PLAN_COLS)
+          .order('plan_group', { ascending: true })
+          .limit(30),
         supabase
           .from('commission_rules')
-          .select('*')
-          .order('min_monthly_tickets', { ascending: true }),
+          .select(COMMISSION_RULE_COLS)
+          .order('min_monthly_tickets', { ascending: true })
+          .limit(30),
         supabase
           .from('behavioral_events')
-          .select('*')
+          .select(BEHAVIORAL_EVENT_COLS)
           .order('created_at', { ascending: false })
-          .limit(400),
+          .limit(100),
       ]);
 
       if (!plansRes.error && Array.isArray(plansRes.data) && plansRes.data.length > 0) {

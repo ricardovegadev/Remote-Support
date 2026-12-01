@@ -22,7 +22,7 @@ interface TelemetrySamplePoint {
 const MAX_SAMPLES = 20;
 
 export const AdminTelemetryTab: React.FC = () => {
-  const [pollIntervalMs, setPollIntervalMs] = useState<number>(5000);
+  const [pollIntervalMs, setPollIntervalMs] = useState<number>(60000);
   const [snapshot, setSnapshot] = useState<AdminTelemetrySnapshot | null>(null);
   const [history, setHistory] = useState<TelemetrySamplePoint[]>([]);
   const [loading, setLoading] = useState(false);
@@ -149,25 +149,25 @@ export const AdminTelemetryTab: React.FC = () => {
           <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-semibold">
             <button
               type="button"
-              onClick={() => setPollIntervalMs(5000)}
+              onClick={() => setPollIntervalMs(60000)}
               className={`rounded-md px-2.5 py-1.5 ${
-                pollIntervalMs === 5000
+                pollIntervalMs === 60000
                   ? 'bg-[#0B1528] text-white'
                   : 'text-slate-700 hover:bg-slate-50'
               }`}
             >
-              5s
+              60s
             </button>
             <button
               type="button"
-              onClick={() => setPollIntervalMs(15000)}
+              onClick={() => setPollIntervalMs(120000)}
               className={`rounded-md px-2.5 py-1.5 ${
-                pollIntervalMs === 15000
+                pollIntervalMs === 120000
                   ? 'bg-[#0B1528] text-white'
                   : 'text-slate-700 hover:bg-slate-50'
               }`}
             >
-              15s
+              120s
             </button>
             <button
               type="button"
