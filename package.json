@@ -13,7 +13,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist node_modules/.vite server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/utils/ticketLogic.test.ts src/utils/adminLogic.test.ts src/utils/aiAssistantGuard.test.ts src/utils/quickAutoResponses.test.ts src/server/server.test.ts scripts/factory-risk-gate.test.mjs",
+    "test": "tsx --test src/utils/ticketLogic.test.ts src/utils/adminLogic.test.ts src/utils/netAnalyticsLogic.test.ts src/utils/aiAssistantGuard.test.ts src/utils/quickAutoResponses.test.ts src/server/server.test.ts scripts/factory-risk-gate.test.mjs",
     "factory:gate": "node scripts/factory-risk-gate.mjs"
   },
   "dependencies": {

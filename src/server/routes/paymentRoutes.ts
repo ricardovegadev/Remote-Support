@@ -26,6 +26,7 @@ import {
 } from '../core/auth.ts';
 import { createRateLimiter } from '../core/rateLimit.ts';
 import { buildRequireSchedulerOidc } from '../core/schedulerAuth.ts';
+import { trackDbOperation, trackExternalCall } from '../core/telemetry.ts';
 import { runAutoCaptureSweep } from '../services/autoCaptureService.ts';
 import {
   createStripeClient,
@@ -401,33 +402,41 @@ export function createPaymentRouter({
       };
       const idempotencyBucket = Math.floor(Date.now() / (5 * 60 * 1000));
       const idempotencyKey = `rs365_checkout_${cleanTicketCode}_${amountCents}_${isMonthly ? 'sub' : 'pay'}_${idempotencyBucket}`;
-      const session = await stripe.checkout.sessions.create(
-        {
-          mode: isMonthly ? 'subscription' : 'payment',
-          customer_email: ticket.client_email,
-          line_items: [
-            {
-              price_data: {
-                currency: 'usd',
-                product_data: {
-                  name: `Remote Support 365 · Ticket ${cleanTicketCode}`,
-                  description: ticket.service_tier,
+      const stripeStart = Date.now();
+      let session: Stripe.Checkout.Session;
+      try {
+        session = await stripe.checkout.sessions.create(
+          {
+            mode: isMonthly ? 'subscription' : 'payment',
+            customer_email: ticket.client_email,
+            line_items: [
+              {
+                price_data: {
+                  currency: 'usd',
+                  product_data: {
+                    name: `Remote Support 365 · Ticket ${cleanTicketCode}`,
+                    description: ticket.service_tier,
+                  },
+                  unit_amount: amountCents,
+                  ...(isMonthly ? { recurring: { interval: 'month' as const } } : {}),
                 },
-                unit_amount: amountCents,
-                ...(isMonthly ? { recurring: { interval: 'month' as const } } : {}),
+                quantity: 1,
               },
-              quantity: 1,
-            },
-          ],
-          metadata,
-          ...(isMonthly
-            ? { subscription_data: { metadata } }
-            : { payment_intent_data: { capture_method: 'manual' as const, metadata } }),
-          success_url: `${baseUrl}/sesion/${encodedCode}?payment=success&gateway=stripe&session_id={CHECKOUT_SESSION_ID}`,
-          cancel_url: `${baseUrl}/sesion/${encodedCode}?payment=canceled&gateway=stripe`,
-        },
-        { idempotencyKey }
-      );
+            ],
+            metadata,
+            ...(isMonthly
+              ? { subscription_data: { metadata } }
+              : { payment_intent_data: { capture_method: 'manual' as const, metadata } }),
+            success_url: `${baseUrl}/sesion/${encodedCode}?payment=success&gateway=stripe&session_id={CHECKOUT_SESSION_ID}`,
+            cancel_url: `${baseUrl}/sesion/${encodedCode}?payment=canceled&gateway=stripe`,
+          },
+          { idempotencyKey }
+        );
+        trackExternalCall({ provider: 'stripe', ok: true, latencyMs: Date.now() - stripeStart });
+      } catch (stripeErr) {
+        trackExternalCall({ provider: 'stripe', ok: false, latencyMs: Date.now() - stripeStart });
+        throw stripeErr;
+      }
 
       res.json({
         success: true,
@@ -667,6 +676,7 @@ export function createPaymentRouter({
         res.status(503).json({ success: false, error: 'Falta configurar la URL pública segura de la aplicación.' });
         return;
       }
+      const paypalStart = Date.now();
       const accessToken = await fetchPayPalAccessToken(
         paypalClientId,
         paypalClientSecret
@@ -706,6 +716,11 @@ export function createPaymentRouter({
         links?: Array<{ rel?: string; href?: string }>;
         message?: string;
       };
+      trackExternalCall({
+        provider: 'paypal',
+        ok: orderRes.ok && Boolean(orderData.id),
+        latencyMs: Date.now() - paypalStart,
+      });
       if (!orderRes.ok || !orderData.id) {
         res.status(502).json({
           success: false,
@@ -1117,7 +1132,16 @@ export function createPaymentRouter({
           });
           return;
         }
-        const intent = await stripe.paymentIntents.capture(authorizationId);
+        const stripeCapStart = Date.now();
+        const intent = await stripe.paymentIntents.capture(authorizationId).catch((err) => {
+          trackExternalCall({ provider: 'stripe', ok: false, latencyMs: Date.now() - stripeCapStart });
+          throw err;
+        });
+        trackExternalCall({
+          provider: 'stripe',
+          ok: intent.status === 'succeeded',
+          latencyMs: Date.now() - stripeCapStart,
+        });
         if (intent.status !== 'succeeded') {
           res.status(402).json({
             success: false,
@@ -1158,6 +1182,7 @@ export function createPaymentRouter({
             return;
           }
         }
+        const paypalCapStart = Date.now();
         const capRes = await fetch(
           `${getPayPalBaseUrl()}/v2/payments/authorizations/${encodeURIComponent(authorizationId)}/capture`,
           {
@@ -1173,6 +1198,11 @@ export function createPaymentRouter({
           }
         );
         const capData = (await capRes.json().catch(() => null)) as { status?: string } | null;
+        trackExternalCall({
+          provider: 'paypal',
+          ok: capRes.ok && capData?.status === 'COMPLETED',
+          latencyMs: Date.now() - paypalCapStart,
+        });
         if (!capRes.ok || capData?.status !== 'COMPLETED') {
           res.status(402).json({
             success: false,
@@ -1198,10 +1228,17 @@ export function createPaymentRouter({
         if (parsedRating !== null) updatePayload.client_rating = parsedRating;
         if (clientFeedback !== null) updatePayload.client_feedback = clientFeedback;
 
+        const dbCapStart = Date.now();
         const { error: updateErr } = await supabase
           .from('tickets')
           .update(updatePayload)
           .eq('id', ticket.id);
+        trackDbOperation({
+          kind: 'write',
+          target: 'tickets.payment_capture',
+          ok: !updateErr,
+          latencyMs: Date.now() - dbCapStart,
+        });
         if (updateErr) {
           await supabase
             .from('tickets')
@@ -1361,7 +1398,14 @@ export function createPaymentRouter({
           authorizationId.startsWith('pi_')
         ) {
           const stripe = await createStripeClient(stripeKey);
-          await stripe.paymentIntents.cancel(authorizationId);
+          const stripeVoidStart = Date.now();
+          try {
+            await stripe.paymentIntents.cancel(authorizationId);
+            trackExternalCall({ provider: 'stripe', ok: true, latencyMs: Date.now() - stripeVoidStart });
+          } catch (voidStripeErr) {
+            trackExternalCall({ provider: 'stripe', ok: false, latencyMs: Date.now() - stripeVoidStart });
+            throw voidStripeErr;
+          }
           voidMode = 'live';
         } else if (
           rawGateway === 'paypal' &&
@@ -1372,6 +1416,7 @@ export function createPaymentRouter({
           !authorizationId.startsWith('PAYPAL_SANDBOX_') &&
           !authorizationId.startsWith('auth_demo_')
         ) {
+          const paypalVoidStart = Date.now();
           const accessToken = await fetchPayPalAccessToken(paypalClientId, paypalClientSecret);
           const voidRes = await fetch(
             `${getPayPalBaseUrl()}/v2/payments/authorizations/${encodeURIComponent(authorizationId)}/void`,
@@ -1383,6 +1428,11 @@ export function createPaymentRouter({
               },
             }
           );
+          trackExternalCall({
+            provider: 'paypal',
+            ok: voidRes.ok || voidRes.status === 204,
+            latencyMs: Date.now() - paypalVoidStart,
+          });
           if (!voidRes.ok && voidRes.status !== 204) {
             res.status(402).json({
               success: false,
@@ -1395,6 +1445,7 @@ export function createPaymentRouter({
 
         const supabase = getSupabaseAdmin();
         if (ticket && supabase) {
+          const dbVoidStart = Date.now();
           const { error: voidErr } = await supabase
             .from('tickets')
             .update({
@@ -1405,6 +1456,12 @@ export function createPaymentRouter({
               resolved_at: nowIso,
             })
             .eq('id', ticket.id);
+          trackDbOperation({
+            kind: 'write',
+            target: 'tickets.payment_void',
+            ok: !voidErr,
+            latencyMs: Date.now() - dbVoidStart,
+          });
           if (voidErr) {
             await supabase
               .from('tickets')

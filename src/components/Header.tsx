@@ -82,7 +82,7 @@ export function Header({
     : t.signIn;
 
   return (
-    <header className="sticky top-0 z-40 bg-white/90 dark:bg-[#0B1528]/92 backdrop-blur-md border-b border-slate-200/80 dark:border-[#1E3356] shadow-[0_1px_12px_rgba(11,21,40,0.04)] dark:shadow-[0_2px_18px_rgba(2,6,18,0.45)] transition-colors duration-200">
+    <header className="relative z-40 bg-white/90 dark:bg-[#0B1528]/92 backdrop-blur-md border-b border-slate-200/80 dark:border-[#1E3356] shadow-[0_1px_12px_rgba(11,21,40,0.04)] dark:shadow-[0_2px_18px_rgba(2,6,18,0.45)] transition-colors duration-200">
       <div className="max-w-7xl 2xl:max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-6 xl:px-8 h-16 flex items-center justify-between gap-2.5 lg:gap-4">
         {/* Zone 1: Single-line Brand Wordmark */}
         <a

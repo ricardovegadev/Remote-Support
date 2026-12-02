@@ -128,15 +128,74 @@ export function initFrontendMonitoring(dsn?: string) {
     }
   });
 
-  // Observe Core Web Vitals & Load Metrics silently in the background
+  // Observe Core Web Vitals & Load Metrics silently in the background and flush as a single batched request
   if (typeof PerformanceObserver !== 'undefined') {
+    const pendingMetrics = new Map<string, FrontendPerformancePayload>();
+    const observers: PerformanceObserver[] = [];
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    let hasFlushed = false;
+
+    const flushPerformanceBatch = () => {
+      if (hasFlushed || pendingMetrics.size === 0) return;
+      hasFlushed = true;
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      for (const observer of observers) {
+        try {
+          observer.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+      }
+      observers.length = 0;
+
+      const metrics = Array.from(pendingMetrics.values());
+      pendingMetrics.clear();
+      const primary =
+        metrics.find((m) => m.metricName === 'LCP') ??
+        metrics.find((m) => m.metricName === 'PageLoad') ??
+        metrics[0];
+
+      sendPerformanceBatch({
+        metricName: 'WebVitalsBatch',
+        value: primary?.value ?? 0,
+        rating: primary?.rating ?? 'good',
+        navigationType: metrics.find((m) => m.navigationType)?.navigationType,
+        url: window.location.href,
+        timestamp: new Date().toISOString(),
+        portal: getPortalContext(),
+        metrics,
+      });
+    };
+
+    const scheduleDeferredFlush = (delayMs = 4000) => {
+      if (hasFlushed || flushTimer !== null) return;
+      flushTimer = setTimeout(flushPerformanceBatch, delayMs);
+    };
+
+    const recordMetric = (payload: FrontendPerformancePayload) => {
+      if (hasFlushed) return;
+      pendingMetrics.set(payload.metricName, payload);
+      scheduleDeferredFlush();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPerformanceBatch();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange, { once: true });
+    window.addEventListener('pagehide', flushPerformanceBatch, { once: true });
+
     try {
       // Paint Timing / LCP
       const lcpObserver = new PerformanceObserver((entryList) => {
         const entries = entryList.getEntries();
         const lastEntry = entries[entries.length - 1] as PerformanceEntry & { startTime?: number };
         if (lastEntry?.startTime) {
-          sendPerformanceMetric({
+          recordMetric({
             metricName: 'LCP',
             value: Math.round(lastEntry.startTime),
             rating: lastEntry.startTime < 2500 ? 'good' : lastEntry.startTime < 4000 ? 'needs-improvement' : 'poor',
@@ -147,6 +206,7 @@ export function initFrontendMonitoring(dsn?: string) {
         }
       });
       lcpObserver.observe({ type: 'largest-contentful-paint', buffered: true });
+      observers.push(lcpObserver);
     } catch {
       // Observer not supported or buffered error
     }
@@ -160,7 +220,7 @@ export function initFrontendMonitoring(dsn?: string) {
             clsScore += entry.value;
           }
         }
-        sendPerformanceMetric({
+        recordMetric({
           metricName: 'CLS',
           value: Number(clsScore.toFixed(4)),
           rating: clsScore < 0.1 ? 'good' : clsScore < 0.25 ? 'needs-improvement' : 'poor',
@@ -170,20 +230,21 @@ export function initFrontendMonitoring(dsn?: string) {
         });
       });
       clsObserver.observe({ type: 'layout-shift', buffered: true });
+      observers.push(clsObserver);
     } catch {
       // CLS observer not supported
     }
 
     try {
       // Navigation Timing
-      window.addEventListener('load', () => {
+      const collectNavTiming = () => {
         setTimeout(() => {
           const navEntry = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming;
           if (navEntry) {
             const loadTime = Math.round(navEntry.loadEventEnd - navEntry.startTime);
             const ttfb = Math.round(navEntry.responseStart - navEntry.requestStart);
             if (loadTime > 0) {
-              sendPerformanceMetric({
+              recordMetric({
                 metricName: 'PageLoad',
                 value: loadTime,
                 rating: loadTime < 3000 ? 'good' : loadTime < 6000 ? 'needs-improvement' : 'poor',
@@ -194,7 +255,7 @@ export function initFrontendMonitoring(dsn?: string) {
               });
             }
             if (ttfb > 0) {
-              sendPerformanceMetric({
+              recordMetric({
                 metricName: 'TTFB',
                 value: ttfb,
                 rating: ttfb < 800 ? 'good' : ttfb < 1800 ? 'needs-improvement' : 'poor',
@@ -205,7 +266,13 @@ export function initFrontendMonitoring(dsn?: string) {
             }
           }
         }, 500);
-      });
+      };
+
+      if (document.readyState === 'complete') {
+        collectNavTiming();
+      } else {
+        window.addEventListener('load', collectNavTiming, { once: true });
+      }
     } catch {
       // Navigation timing error
     }
@@ -258,12 +325,26 @@ async function sendErrorToBehaviorEndpoint(payload: FrontendErrorPayload) {
   }
 }
 
-async function sendPerformanceMetric(payload: FrontendPerformancePayload) {
+interface FrontendPerformanceBatchPayload extends FrontendPerformancePayload {
+  metrics: FrontendPerformancePayload[];
+}
+
+function sendPerformanceBatch(payload: FrontendPerformanceBatchPayload) {
   try {
-    await fetch('/api/monitoring/performance', {
+    const body = JSON.stringify(payload);
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      const blob = new Blob([body], { type: 'application/json' });
+      if (navigator.sendBeacon('/api/monitoring/performance', blob)) {
+        return;
+      }
+    }
+    void fetch('/api/monitoring/performance', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body,
+      keepalive: true,
+    }).catch(() => {
+      // Silent fail in offline or network drop
     });
   } catch {
     // Silent fail in offline or network drop

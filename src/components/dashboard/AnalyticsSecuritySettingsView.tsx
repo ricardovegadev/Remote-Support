@@ -64,13 +64,16 @@ export function AnalyticsView({
   devices = [],
   aiAgents = [],
   organization,
+  operatorRole = 'owner',
 }: {
   tickets: SupportTicket[];
   sessions?: RemoteSessionRecord[];
   devices?: ClientDevice[];
   aiAgents?: AiAgentConfig[];
   organization?: Organization;
+  operatorRole?: OrganizationRole;
 }) {
+  const canViewGlobalRevenue = hasPermission(operatorRole, 'analytics:view');
   const businessConfig = useBusinessConfig();
   const [serverSummary, setServerSummary] =
     useState<ServerTelemetrySummary | null>(null);
@@ -129,6 +132,22 @@ export function AnalyticsView({
     serverSummary && serverSummary.recentEvents.length > 0
       ? serverSummary.recentEvents
       : localEvents;
+
+  if (!canViewGlobalRevenue) {
+    return (
+      <div
+        data-testid="analytics-rbac-blocked"
+        className="rounded-xl border border-slate-200 bg-white p-6 text-center space-y-2"
+      >
+        <p className="text-sm font-bold text-[#0F172A]">
+          Informes globales restringidos por RBAC
+        </p>
+        <p className="text-xs text-slate-600">
+          Los indicadores de ingresos globales de la organización están disponibles solo para perfiles Owner, Admin y Supervisor.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div data-testid="analytics-view" className="space-y-6">

@@ -45,7 +45,7 @@ interface QuickAutoResponseTemplate {
 const QUICK_AUTO_RESPONSE_CATALOG: Record<QuickStarterId, QuickAutoResponseTemplate> = {
   outlook: {
     category: 'Errores de Microsoft 365 y Outlook',
-    suggestedTier: 'Express $15',
+    suggestedTier: 'session_30',
     isSafetyEscalation: false,
     es: {
       headline: 'Respuesta rápida · Outlook no abre',
@@ -114,7 +114,7 @@ const QUICK_AUTO_RESPONSE_CATALOG: Record<QuickStarterId, QuickAutoResponseTempl
   },
   m365: {
     category: 'Errores de Microsoft 365 y Outlook',
-    suggestedTier: 'Express $15',
+    suggestedTier: 'session_30',
     isSafetyEscalation: false,
     es: {
       headline: 'Respuesta rápida · Microsoft 365',
@@ -183,7 +183,7 @@ const QUICK_AUTO_RESPONSE_CATALOG: Record<QuickStarterId, QuickAutoResponseTempl
   },
   onedrive: {
     category: 'Errores de Microsoft 365 y Outlook',
-    suggestedTier: 'Express $15',
+    suggestedTier: 'session_30',
     isSafetyEscalation: false,
     es: {
       headline: 'Respuesta rápida · OneDrive detenido',
@@ -252,7 +252,7 @@ const QUICK_AUTO_RESPONSE_CATALOG: Record<QuickStarterId, QuickAutoResponseTempl
   },
   'slow-pc': {
     category: 'Windows lento o bajo rendimiento',
-    suggestedTier: 'Optimización $29',
+    suggestedTier: 'session_50',
     isSafetyEscalation: false,
     es: {
       headline: 'Respuesta rápida · Equipo lento',
@@ -321,7 +321,7 @@ const QUICK_AUTO_RESPONSE_CATALOG: Record<QuickStarterId, QuickAutoResponseTempl
   },
   'wifi-printer': {
     category: 'Problemas de Wi-Fi o red',
-    suggestedTier: 'Express $15',
+    suggestedTier: 'session_30',
     isSafetyEscalation: false,
     es: {
       headline: 'Respuesta rápida · Wi-Fi o impresora',
@@ -390,7 +390,7 @@ const QUICK_AUTO_RESPONSE_CATALOG: Record<QuickStarterId, QuickAutoResponseTempl
   },
   malware: {
     category: 'Eliminación de malware y virus',
-    suggestedTier: 'Optimización $29',
+    suggestedTier: 'session_50',
     isSafetyEscalation: true,
     es: {
       headline: 'Escalamiento seguro · Posible malware',

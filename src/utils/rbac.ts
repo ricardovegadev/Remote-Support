@@ -1,4 +1,11 @@
-import type { DashboardSection, OrganizationMember } from '../types/support';
+import type {
+  DashboardSection,
+  DevAccessScope,
+  DevDocsSection,
+  OrganizationMember,
+} from '../types/support';
+
+export type { DevAccessScope, DevDocsSection };
 
 export type OrganizationRole = OrganizationMember['role'];
 
@@ -185,7 +192,6 @@ export const DEFAULT_RBAC_MATRIX: Record<OrganizationRole, RbacPermission[]> = {
     'devices:view',
     'sessions:manage',
     'workforce:view',
-    'analytics:view',
     'telemetry:view',
   ],
 };
@@ -290,4 +296,49 @@ export function getRoleLabel(role: OrganizationRole): string {
     case 'technician':
       return 'Especialista Técnico';
   }
+}
+
+const DEV_DOCS_SCOPE_SECTIONS: Record<DevAccessScope, readonly DevDocsSection[]> = {
+  full_owner: [
+    'architecture',
+    'env_vars',
+    'api_contracts',
+    'database_rls',
+    'frontend_ui',
+    'memory_docs',
+    'permissions_matrix',
+  ],
+  dev_backend: [
+    'architecture',
+    'env_vars',
+    'api_contracts',
+    'memory_docs',
+    'permissions_matrix',
+  ],
+  dev_frontend: [
+    'architecture',
+    'frontend_ui',
+    'api_contracts',
+    'memory_docs',
+    'permissions_matrix',
+  ],
+  dev_db: [
+    'architecture',
+    'database_rls',
+    'env_vars',
+    'memory_docs',
+    'permissions_matrix',
+  ],
+};
+
+/**
+ * Controla la visibilidad segmentada de secciones técnicas dentro de Docs Dev (/admin)
+ * según el perfil técnico asignado, sin exponer finanzas globales a perfiles de ingeniería.
+ */
+export function canAccessDevDocsSection(
+  scope: DevAccessScope,
+  section: DevDocsSection
+): boolean {
+  const allowed = DEV_DOCS_SCOPE_SECTIONS[scope];
+  return Array.isArray(allowed) ? allowed.includes(section) : false;
 }

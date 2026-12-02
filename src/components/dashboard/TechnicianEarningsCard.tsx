@@ -4,20 +4,25 @@ import {
   getConfiguredCommissionTier,
   getConfiguredTierPriceUsd,
 } from '../../config/businessConfig';
+import { PRICING_CONFIG } from '../../config/pricing';
 import { useBusinessConfig } from '../../hooks/useBusinessConfig';
 import type { SupportTicket } from '../../types/support';
+import type { OrganizationRole } from '../../utils/rbac';
 import { getServiceTierPriceUsd } from '../../utils/ticketLogic';
 import { TechnicianEarningsCalculator } from '../TechnicianEarningsCalculator';
 
 interface TechnicianEarningsCardProps {
   tickets: SupportTicket[];
   technicianName?: string;
+  operatorRole?: OrganizationRole;
 }
 
 export function TechnicianEarningsCard({
   tickets,
   technicianName = 'Especialista',
+  operatorRole = 'technician',
 }: TechnicianEarningsCardProps) {
+  const isTechnicianView = operatorRole === 'technician';
   const businessConfig = useBusinessConfig();
   const resolvedPaidTickets = tickets.filter(
     (t) => t.status === 'resolved' && t.payment_status === 'paid'
@@ -69,10 +74,11 @@ export function TechnicianEarningsCard({
   );
 
   const minCommissionPct =
-    businessConfig.commissionTiers[0]?.commissionPercent ?? 65;
+    businessConfig.commissionTiers[0]?.commissionPercent ??
+    PRICING_CONFIG.commission.basePercent;
   const maxCommissionPct =
     businessConfig.commissionTiers[businessConfig.commissionTiers.length - 1]
-      ?.commissionPercent ?? 85;
+      ?.commissionPercent ?? PRICING_CONFIG.commission.incentiveMaxPercent;
 
   return (
     <div
@@ -122,9 +128,9 @@ export function TechnicianEarningsCard({
             {totals.technicianPayoutUsd.toFixed(2)} USD
           </p>
           <p className="text-[11px] text-[#64748B] mt-0.5">
-            Bruto ${totals.grossUsd.toFixed(2)} − pasarela/operativo $
-            {totals.deductionsUsd.toFixed(2)} = neto $
-            {totals.netDistributableUsd.toFixed(2)} USD
+            {isTechnicianView
+              ? `Comisión estimada sobre tus ${resolvedCount} casos resueltos`
+              : `Bruto $${totals.grossUsd.toFixed(2)} − pasarela/operativo $${totals.deductionsUsd.toFixed(2)} = neto $${totals.netDistributableUsd.toFixed(2)} USD`}
           </p>
         </div>
 

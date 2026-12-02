@@ -9,9 +9,13 @@ import type {
   SupportedLanguage,
   TechnicianCommissionTier,
 } from '../types/support';
+import { PRICING_CONFIG } from '../config/pricing';
 import { deriveInitialDiagnosisSummary, formatCategoryForOs } from '../utils/ticketLogic';
 
 export function getLocalizedTierDisplayName(tier: ServiceTier | string, lang: SupportedLanguage): string {
+  if (tier === 'session_30' || tier === 'session_50' || tier === 'session_60') {
+    return PRICING_CONFIG.plans[tier].label[lang];
+  }
   const base = String(tier).split(' $')[0];
   if (lang === 'es') return base;
   if (base === 'Express') return 'Express';
@@ -23,6 +27,9 @@ export function getLocalizedTierDisplayName(tier: ServiceTier | string, lang: Su
 }
 
 export function getLocalizedTierFullLabel(tier: ServiceTier | string, lang: SupportedLanguage): string {
+  if (tier === 'session_30' || tier === 'session_50' || tier === 'session_60') {
+    return PRICING_CONFIG.plans[tier].label[lang];
+  }
   if (lang === 'es') return String(tier);
   return String(tier)
     .replace('Optimización', 'Optimization')
@@ -196,25 +203,25 @@ export function getLocalizedServiceTier(
     return { ...tier, displayName };
   }
 
-  if (tier.id === 'Express $15') {
+  if (tier.id === 'session_30' || tier.id === 'Express $15') {
     return {
       ...tier,
       displayName,
-      eyebrow: 'Single Temporary Session · Fast Start',
-      summary: 'One-time assistance for everyday issues, subject to specialist availability.',
+      eyebrow: 'Base Session · Up to 30 min',
+      summary: PRICING_CONFIG.plans.session_30.description.en,
       features: [
         'Printers & scanners',
         'Outlook / Microsoft 365 email',
-        'Quick install & configuration',
+        'Wi-Fi, network & quick setup',
       ],
     };
   }
-  if (tier.id === 'Optimización $29') {
+  if (tier.id === 'session_50' || tier.id === 'Optimización $29') {
     return {
       ...tier,
       displayName,
-      eyebrow: 'Full Performance Tune-Up',
-      summary: 'Make your PC fast, clean, and protected in a single supervised session.',
+      eyebrow: 'Full Performance · Up to 50 min',
+      summary: PRICING_CONFIG.plans.session_50.description.en,
       features: [
         'Deep Windows cleanup',
         'Malware & slow background process removal',
@@ -222,16 +229,16 @@ export function getLocalizedServiceTier(
       ],
     };
   }
-  if (tier.id === 'Avanzado $39') {
+  if (tier.id === 'session_60' || tier.id === 'Avanzado $39') {
     return {
       ...tier,
       displayName,
-      eyebrow: 'Specialized Support',
-      summary: 'Advanced intervention for networking, backups, and critical environments.',
+      eyebrow: 'Complex Support · Up to 60 min',
+      summary: PRICING_CONFIG.plans.session_60.description.en,
       features: [
-        'Wi-Fi & VPN network setup',
-        'Critical backups & data migration',
-        'Advanced system diagnostics',
+        'Blue screens (BSOD) & critical errors',
+        'Corporate VPN setup',
+        'File recovery & backups',
       ],
     };
   }

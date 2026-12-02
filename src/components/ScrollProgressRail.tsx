@@ -122,13 +122,13 @@ export function ScrollProgressRail({ containerRef }: ScrollProgressRailProps) {
       }
 
       if (mobileFillRef.current) {
-        mobileFillRef.current.style.transform = scaleTransform;
+        mobileFillRef.current.style.transform = `scaleX(${progress.toFixed(4)})`;
       }
       if (mobileTipRef.current && mobileTrackRef.current) {
-        const trackHeight = mobileTrackRef.current.clientHeight;
-        const tipY = progress * trackHeight;
-        mobileTipRef.current.style.transform = `translate3d(-50%, ${tipY.toFixed(1)}px, 0)`;
-        mobileTipRef.current.style.opacity = progress > 0.005 ? '1' : '0.85';
+        const trackWidth = mobileTrackRef.current.clientWidth;
+        const tipX = progress * trackWidth;
+        mobileTipRef.current.style.transform = `translate3d(${tipX.toFixed(1)}px, -50%, 0)`;
+        mobileTipRef.current.style.opacity = progress > 0.005 ? '1' : '0';
       }
 
       const ratios = sectionRatiosRef.current;
@@ -200,7 +200,7 @@ export function ScrollProgressRail({ containerRef }: ScrollProgressRailProps) {
 
   return (
     <>
-      {/* Desktop & Tablet (>= 768px): Discreet left vertical progress rail with interactive section nodes */}
+      {/* Wide Desktop (>= 1500px where real lateral margin exists outside max-w-7xl): Discreet left vertical progress rail */}
       <nav
         data-testid="scroll-progress-rail"
         aria-label={
@@ -208,7 +208,7 @@ export function ScrollProgressRail({ containerRef }: ScrollProgressRailProps) {
             ? 'Reading progress and section navigation'
             : 'Progreso de lectura y navegación por secciones'
         }
-        className="hidden md:flex fixed left-1.5 lg:left-3 xl:left-5 top-28 bottom-20 z-30 w-4 lg:w-5 flex-col items-center pointer-events-none select-none"
+        className="hidden min-[1500px]:flex fixed left-4 xl:left-5 top-28 bottom-20 z-30 w-5 flex-col items-center pointer-events-none select-none"
       >
         <div
           ref={desktopTrackRef}
@@ -272,25 +272,25 @@ export function ScrollProgressRail({ containerRef }: ScrollProgressRailProps) {
         </div>
       </nav>
 
-      {/* Mobile (< 768px): Ultra-thin vertical rail tucked flush along left edge with zero text collision */}
+      {/* Mobile & Compact Tablet (< 1500px): Top horizontal 2px reading progress bar pinned at top-0 (static header) */}
       <div
         data-testid="scroll-progress-rail-mobile"
         aria-hidden="true"
-        className="md:hidden fixed left-0.5 top-20 bottom-16 z-30 w-[2px] pointer-events-none select-none"
+        className="min-[1500px]:hidden fixed top-0 inset-x-0 z-30 h-[2px] pointer-events-none select-none"
       >
         <div
           ref={mobileTrackRef}
-          className="relative w-[2px] h-full rounded-full bg-slate-200/80 dark:bg-[#243B63]"
+          className="relative w-full h-[2px] bg-slate-200/60 dark:bg-[#243B63]/60"
         >
           <div
             ref={mobileFillRef}
-            className="absolute inset-0 w-[2px] rounded-full bg-gradient-to-b from-[#2563EB] to-[#10B981] origin-top will-change-transform"
-            style={{ transform: 'scaleY(0)' }}
+            className="absolute inset-0 h-[2px] bg-gradient-to-r from-[#2563EB] to-[#10B981] origin-left will-change-transform"
+            style={{ transform: 'scaleX(0)' }}
           />
           <div
             ref={mobileTipRef}
-            className="absolute top-0 left-1/2 -mt-0.5 w-1.5 h-1.5 rounded-full bg-[#10B981] ring-1 ring-white dark:ring-[#060D1A] will-change-transform"
-            style={{ transform: 'translate3d(-50%, 0px, 0)' }}
+            className="absolute top-1/2 left-0 -ml-0.5 w-1.5 h-1.5 rounded-full bg-[#10B981] ring-1 ring-white dark:ring-[#060D1A] will-change-transform"
+            style={{ transform: 'translate3d(0px, -50%, 0)', opacity: 0 }}
           />
         </div>
       </div>

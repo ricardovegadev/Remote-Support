@@ -1,0 +1,102 @@
+name: Automated Supabase Backup
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supabase-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Daily PostgreSQL Backup & SHA-256 Verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate database connection secret
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "::error::Falta configurar el secret SUPABASE_DB_URL en GitHub (Settings -> Secrets and variables -> Actions)."
+            exit 1
+          fi
+
+      - name: Install PostgreSQL client tools
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y postgresql-client
+
+      - name: Run pg_dump and verify archive integrity
+        id: dump
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          mkdir -p backups
+          TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+          BACKUP_FILE="backups/rs365-supabase-${TIMESTAMP}.dump"
+          CHECKSUM_FILE="${BACKUP_FILE}.sha256"
+
+          pg_dump --format=custom --no-owner --no-privileges --file="$BACKUP_FILE" "$SUPABASE_DB_URL"
+          pg_restore --list "$BACKUP_FILE" > /dev/null
+
+          SHA256="$(sha256sum "$BACKUP_FILE" | awk '{print $1}')"
+          sha256sum "$BACKUP_FILE" > "$CHECKSUM_FILE"
+          SIZE_BYTES="$(stat -c%s "$BACKUP_FILE")"
+          VERIFIED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          echo "backup_file=$BACKUP_FILE" >> "$GITHUB_OUTPUT"
+          echo "checksum_file=$CHECKSUM_FILE" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=$SIZE_BYTES" >> "$GITHUB_OUTPUT"
+          echo "verified_at=$VERIFIED_AT" >> "$GITHUB_OUTPUT"
+          echo "storage_ref=github-artifact:rs365-supabase-backup-${TIMESTAMP}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=rs365-supabase-backup-${TIMESTAMP}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload backup artifact (30-day retention)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.dump.outputs.artifact_name }}
+          path: |
+            ${{ steps.dump.outputs.backup_file }}
+            ${{ steps.dump.outputs.checksum_file }}
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Register backup run in public.backup_runs
+        if: success()
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SIZE_BYTES: ${{ steps.dump.outputs.size_bytes }}
+          SHA256: ${{ steps.dump.outputs.sha256 }}
+          STORAGE_REF: ${{ steps.dump.outputs.storage_ref }}
+          VERIFIED_AT: ${{ steps.dump.outputs.verified_at }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
+            echo "SUPABASE_URL o SUPABASE_SERVICE_ROLE_KEY no definidos; se omite registro en public.backup_runs."
+            exit 0
+          fi
+
+          PAYLOAD=$(cat <<EOF
+          {
+            "backup_type": "pg_dump_custom",
+            "status": "verified",
+            "size_bytes": ${SIZE_BYTES},
+            "sha256_checksum": "${SHA256}",
+            "storage_ref": "${STORAGE_REF}",
+            "verified_at": "${VERIFIED_AT}"
+          }
+          EOF
+          )
+
+          curl -fsSL -X POST "${SUPABASE_URL%/}/rest/v1/backup_runs" \
+            -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Content-Type: application/json" \
+            -H "Prefer: return=minimal" \
+            -d "$PAYLOAD"

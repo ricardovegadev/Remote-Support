@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowUpRight,
   BarChart3,
+  Code2,
   DollarSign,
   Headphones,
   LayoutDashboard,
@@ -14,6 +15,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Tag,
+  Terminal,
   X,
   Zap,
 } from 'lucide-react';
@@ -42,6 +44,8 @@ import { AdminPlansTab } from './AdminPlansTab';
 import { AdminCommissionsAccessTab } from './AdminCommissionsAccessTab';
 import { AdminAnalyticsTab } from './AdminAnalyticsTab';
 import { AdminTelemetryTab } from './AdminTelemetryTab';
+import { AdminNetAnalyticsTab } from './AdminNetAnalyticsTab';
+import { AdminDevDocsTab } from './AdminDevDocsTab';
 
 export interface AdminPanelViewProps {
   currentUser: UserAccountProfile | null;
@@ -135,6 +139,25 @@ const ADMIN_NAV_GROUPS: Array<{
         shortLabel: 'Telemetría',
         icon: Activity,
         badge: 'LIVE',
+      },
+      {
+        id: 'net_analytics',
+        label: 'Analítica de Red',
+        shortLabel: 'Red',
+        icon: Terminal,
+        badge: '0 DB',
+      },
+    ],
+  },
+  {
+    groupLabel: 'INGENIERÍA',
+    items: [
+      {
+        id: 'dev_docs',
+        label: 'Docs Dev',
+        shortLabel: 'Docs Dev',
+        icon: Code2,
+        badge: 'RBAC',
       },
     ],
   },
@@ -386,7 +409,7 @@ const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
                     {!isCompact && tab.badge !== undefined && (
                       <span
-                        className={`font-mono tabular-nums text-[10px] font-semibold px-2 py-0.5 rounded-md ${
+                        className={`shrink-0 whitespace-nowrap font-mono tabular-nums text-[10px] font-semibold px-2 py-0.5 rounded-md ${
                           isActive
                             ? 'bg-[#2563EB] text-white'
                             : 'bg-[#1B2D4B] text-[#94A3B8]'
@@ -610,6 +633,8 @@ const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             />
           )}
           {activeTab === 'telemetry' && <AdminTelemetryTab />}
+          {activeTab === 'net_analytics' && <AdminNetAnalyticsTab />}
+          {activeTab === 'dev_docs' && <AdminDevDocsTab />}
         </main>
       </div>
     </div>

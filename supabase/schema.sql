@@ -589,16 +589,17 @@ begin
     claimed_at = now()
   where id = p_ticket_id
     and assigned_to is null
+    and assigned_technician_id is null
     and anonymized_at is null
-    and payment_status in ('authorized', 'paid')
-    and status in ('waiting_payment', 'ready_to_connect')
+    and payment_status = 'authorized'
+    and status = 'ready_to_connect'
     and exists (
       select 1
       from public.organization_members om
       where om.user_id = v_caller_id
         and om.organization_id = tickets.organization_id
         and om.status = 'active'
-        and om.role in ('owner', 'admin', 'technician')
+        and om.role in ('owner', 'admin', 'supervisor', 'technician')
     )
   returning * into v_ticket;
 

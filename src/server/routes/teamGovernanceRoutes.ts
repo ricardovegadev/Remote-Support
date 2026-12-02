@@ -1,5 +1,6 @@
 import express from 'express';
 import os from 'node:os';
+import v8 from 'node:v8';
 import { randomUUID } from 'node:crypto';
 import { isGmailConfigured } from '../gmailService.ts';
 import {
@@ -17,16 +18,21 @@ import {
   type OperatorAuthedRequest,
 } from '../core/config.ts';
 import { createRateLimiter } from '../core/rateLimit.ts';
+import { buildRequireSchedulerOidc } from '../core/schedulerAuth.ts';
 import {
+  buildNetAnalyticsSnapshot,
   formatServerUptime,
   pushServerTelemetry,
   serverHttpMetrics,
   serverStartTimeMs,
   serverTelemetryEvents,
   serverTelemetryMetrics,
+  trackDbOperation,
+  trackExternalCall,
   type ServerTelemetryEvent,
 } from '../core/telemetry.ts';
 import {
+  clientHeartbeatRegistry,
   sandboxAuditLogs,
   sandboxMessages,
   sandboxPayments,
@@ -39,14 +45,33 @@ export interface TeamGovernanceRouterDeps {
   requireOperatorAuth: express.RequestHandler;
   requireAdminOrOwnerRole: express.RequestHandler;
   clearSandboxApplications: () => void;
+  requireSchedulerOidc?: express.RequestHandler;
 }
 
 export function createTeamGovernanceRouter({
   requireOperatorAuth,
   requireAdminOrOwnerRole,
   clearSandboxApplications,
+  requireSchedulerOidc,
 }: TeamGovernanceRouterDeps): express.Router {
   const router = express.Router();
+  const schedulerOidcGuard = requireSchedulerOidc ?? buildRequireSchedulerOidc();
+  const HEALTH_ALERT_COOLDOWN_MS = 15 * 60_000;
+  let lastCriticalAlertSentMs = 0;
+
+  const requireHealthCheckAuth: express.RequestHandler = (req, res, next) => {
+    if (isProduction || Boolean(process.env.SCHEDULER_OIDC_AUDIENCE?.trim())) {
+      void schedulerOidcGuard(req, res, next);
+      return;
+    }
+    void requireOperatorAuth(req, res, (err?: unknown) => {
+      if (err) {
+        next(err);
+        return;
+      }
+      void requireAdminOrOwnerRole(req, res, next);
+    });
+  };
   router.get('/api/telemetry/summary', requireOperatorAuth, (_req, res) => {
     const avgAiLatencyMs =
       serverTelemetryMetrics.aiRequestsCount > 0
@@ -92,8 +117,10 @@ export function createTeamGovernanceRouter({
       const rssMb = Math.round((mem.rss / (1024 * 1024)) * 10) / 10;
       const heapUsedMb = Math.round((mem.heapUsed / (1024 * 1024)) * 10) / 10;
       const heapTotalMb = Math.round((mem.heapTotal / (1024 * 1024)) * 10) / 10;
+      const heapLimitMb =
+        Math.round((v8.getHeapStatistics().heap_size_limit / (1024 * 1024)) * 10) / 10;
       const heapUsedPercent =
-        heapTotalMb > 0 ? Math.min(100, Math.round((heapUsedMb / heapTotalMb) * 100)) : 0;
+        heapLimitMb > 0 ? Math.min(100, Math.round((heapUsedMb / heapLimitMb) * 100)) : 0;
       const totalSystemMb = Math.round(os.totalmem() / (1024 * 1024));
       const freeSystemMb = Math.round(os.freemem() / (1024 * 1024));
       const cpuCores = Math.max(1, os.cpus().length);
@@ -155,11 +182,23 @@ export function createTeamGovernanceRouter({
 
           const coreFailed = Boolean(ticketsRes.error || membersRes.error);
           dbStatus = coreFailed || dbLatencyMs > 1200 ? 'degraded' : 'healthy';
+          trackDbOperation({
+            kind: 'read',
+            target: 'admin.telemetry.counts',
+            ok: !coreFailed,
+            latencyMs: dbLatencyMs,
+          });
         } catch {
           dbLatencyMs = Math.round(
             Number(process.hrtime.bigint() - pingStart) / 1_000_000
           );
           dbStatus = 'degraded';
+          trackDbOperation({
+            kind: 'read',
+            target: 'admin.telemetry.counts',
+            ok: false,
+            latencyMs: dbLatencyMs,
+          });
         }
       }
 
@@ -179,6 +218,7 @@ export function createTeamGovernanceRouter({
           rssMb,
           heapUsedMb,
           heapTotalMb,
+          heapLimitMb,
           heapUsedPercent,
           totalSystemMb,
           freeSystemMb,
@@ -197,6 +237,265 @@ export function createTeamGovernanceRouter({
           counts,
         },
       });
+    }
+  );
+
+  // Analítica de Red: 100% en memoria (0 queries a Supabase), solo owner/admin activos
+  router.get(
+    '/api/admin/net-analytics',
+    createRateLimiter(30, 60_000),
+    requireOperatorAuth,
+    requireAdminOrOwnerRole,
+    (_req, res) => {
+      const nowMs = Date.now();
+      const activeCutoffMs = nowMs - 5 * 60_000;
+      let activeClients5m = 0;
+      for (const entry of clientHeartbeatRegistry.values()) {
+        if (entry.lastClientHeartbeatMs >= activeCutoffMs) {
+          activeClients5m += 1;
+        }
+      }
+      const snapshot = buildNetAnalyticsSnapshot({
+        activeClients5m,
+        nowMs,
+      });
+      res.json(snapshot);
+    }
+  );
+
+  // Slice D: Chequeo proactivo de salud y alerta al Owner (OIDC fail-closed en prod; cooldown 15 min)
+  router.post(
+    '/api/internal/health-alert-check',
+    createRateLimiter(12, 60_000),
+    requireHealthCheckAuth,
+    async (_req, res) => {
+      const nowMs = Date.now();
+      const activeCutoffMs = nowMs - 5 * 60_000;
+      let activeClients5m = 0;
+      for (const entry of clientHeartbeatRegistry.values()) {
+        if (entry.lastClientHeartbeatMs >= activeCutoffMs) {
+          activeClients5m += 1;
+        }
+      }
+
+      const snapshot = buildNetAnalyticsSnapshot({
+        activeClients5m,
+        nowMs,
+      });
+
+      const criticalAlerts = snapshot.alerts.filter((a) => a.severity === 'critical');
+      const cooldownActive =
+        lastCriticalAlertSentMs > 0 && nowMs - lastCriticalAlertSentMs < HEALTH_ALERT_COOLDOWN_MS;
+      let alertTriggered = false;
+      let emailStatus: 'not_needed' | 'cooldown_suppressed' | 'sent' | 'skipped_unconfigured' | 'failed' =
+        'not_needed';
+
+      if (snapshot.healthStatus === 'critical') {
+        if (cooldownActive) {
+          emailStatus = 'cooldown_suppressed';
+        } else {
+          alertTriggered = true;
+          lastCriticalAlertSentMs = nowMs;
+          pushServerTelemetry({
+            category: 'system',
+            name: 'proactive_health_alert_critical',
+            status: 'error',
+            metadata: {
+              healthScore: snapshot.healthScore,
+              criticalAlerts: criticalAlerts.length,
+              cpuLoadPercent: snapshot.runtime.cpuLoadPercent,
+              heapUsedPercent: snapshot.runtime.heapUsedPercent,
+              p95LatencyMs: snapshot.traffic.p95LatencyMs,
+            },
+          });
+
+          const ownerEmail = process.env.OWNER_ALERT_EMAIL?.trim();
+          const resendApiKey = process.env.RESEND_API_KEY?.trim();
+          const subject = `[CRÍTICO] Remote Support 365 · Salud ${snapshot.healthScore}/100 (${criticalAlerts.length} alerta${criticalAlerts.length === 1 ? '' : 's'})`;
+          const alertLines = criticalAlerts.map(
+            (a) => `- ${a.title} (${a.metricValue} vs ${a.threshold}): ${a.recommendedAction}`
+          );
+          const textBody = [
+            'Alerta proactiva de infraestructura y seguridad — Remote Support 365',
+            `Fecha: ${snapshot.collectedAt}`,
+            `Salud: ${snapshot.healthScore}/100 (${snapshot.healthStatus})`,
+            `CPU: ${snapshot.runtime.cpuLoadPercent}% | Heap: ${snapshot.runtime.heapUsedPercent}% (${snapshot.runtime.heapUsedMb}/${snapshot.runtime.heapLimitMb} MB) | p95: ${snapshot.traffic.p95LatencyMs} ms`,
+            '',
+            'Alertas críticas activas:',
+            ...alertLines,
+          ].join('\n');
+
+          if (!ownerEmail) {
+            emailStatus = 'skipped_unconfigured';
+          } else if (resendApiKey) {
+            const mailStart = Date.now();
+            try {
+              const fromAddr =
+                process.env.RESEND_FROM_EMAIL?.trim() || 'alerts@remotesupport365.com';
+              const mailRes = await fetch('https://api.resend.com/emails', {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${resendApiKey}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  from: fromAddr,
+                  to: [ownerEmail],
+                  subject,
+                  text: textBody,
+                }),
+              });
+              const ok = mailRes.ok;
+              trackExternalCall({ provider: 'resend', ok, latencyMs: Date.now() - mailStart });
+              emailStatus = ok ? 'sent' : 'failed';
+            } catch {
+              trackExternalCall({ provider: 'resend', ok: false, latencyMs: Date.now() - mailStart });
+              emailStatus = 'failed';
+            }
+          } else if (isGmailConfigured()) {
+            const mailStart = Date.now();
+            try {
+              const gmailUser = process.env.GMAIL_USER!.trim();
+              const gmailPass = process.env.GMAIL_APP_PASSWORD!.trim().replace(/\s+/g, '');
+              const { default: nodemailer } = await import('nodemailer');
+              const transporter = nodemailer.createTransport({
+                host: 'smtp.gmail.com',
+                port: 465,
+                secure: true,
+                auth: { user: gmailUser, pass: gmailPass },
+              });
+              await transporter.sendMail({
+                from: `"Remote Support 365 · Alertas SRE" <${gmailUser}>`,
+                to: ownerEmail,
+                subject,
+                text: textBody,
+              });
+              trackExternalCall({ provider: 'resend', ok: true, latencyMs: Date.now() - mailStart });
+              emailStatus = 'sent';
+            } catch {
+              trackExternalCall({ provider: 'resend', ok: false, latencyMs: Date.now() - mailStart });
+              emailStatus = 'failed';
+            }
+          } else {
+            emailStatus = 'skipped_unconfigured';
+          }
+        }
+      }
+
+      res.json({
+        success: true,
+        checkedAt: snapshot.collectedAt,
+        healthStatus: snapshot.healthStatus,
+        healthScore: snapshot.healthScore,
+        criticalAlertCount: criticalAlerts.length,
+        cooldownActive,
+        alertTriggered,
+        emailStatus,
+      });
+    }
+  );
+
+  // Slice E: Estado del último respaldo PostgreSQL/Supabase e integridad SHA-256 (Owner/Admin)
+  router.get(
+    '/api/admin/backups/status',
+    createRateLimiter(30, 60_000),
+    requireOperatorAuth,
+    requireAdminOrOwnerRole,
+    async (_req, res) => {
+      const policy = {
+        rpoHours: 24,
+        rtoMinutes: 30,
+        scheduleCron: '0 4 * * * (04:00 UTC diario)',
+        retentionDays: 30,
+        runbookPath: '02-DOCS/wiki/ops/disaster-recovery.md',
+      };
+
+      const supabase = getSupabaseAdmin();
+      if (!supabase || !hasConfiguredSupabaseServer()) {
+        res.json({
+          success: true,
+          status: 'not_configured_yet',
+          latestBackup: null,
+          policy,
+          note: 'Supabase no configurado en este entorno local; el registro de respaldos se activa en producción.',
+        });
+        return;
+      }
+
+      const dbStart = Date.now();
+      try {
+        const { data, error } = await supabase
+          .from('backup_runs')
+          .select('id,backup_type,status,size_bytes,sha256_checksum,storage_ref,verified_at,created_at')
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (error) {
+          trackDbOperation({
+            kind: 'read',
+            target: 'backup_runs.latest',
+            ok: false,
+            latencyMs: Date.now() - dbStart,
+          });
+          res.json({
+            success: true,
+            status: 'not_configured_yet',
+            latestBackup: null,
+            policy,
+            note: 'La tabla public.backup_runs aún no está aplicada o no tiene corridas registradas.',
+          });
+          return;
+        }
+
+        trackDbOperation({
+          kind: 'read',
+          target: 'backup_runs.latest',
+          ok: true,
+          latencyMs: Date.now() - dbStart,
+        });
+
+        if (!data) {
+          res.json({
+            success: true,
+            status: 'not_configured_yet',
+            latestBackup: null,
+            policy,
+            note: 'Aún no se ha ejecutado ninguna corrida de respaldo automatizado.',
+          });
+          return;
+        }
+
+        res.json({
+          success: true,
+          status: data.status === 'verified' || data.status === 'completed' ? 'healthy' : 'warning',
+          latestBackup: {
+            id: String(data.id),
+            backupType: String(data.backup_type ?? 'pg_dump_custom'),
+            status: String(data.status ?? 'completed'),
+            sizeBytes: Number(data.size_bytes ?? 0),
+            sha256Checksum: data.sha256_checksum ? String(data.sha256_checksum) : null,
+            storageRef: data.storage_ref ? String(data.storage_ref) : null,
+            verifiedAt: data.verified_at ? String(data.verified_at) : null,
+            createdAt: String(data.created_at),
+          },
+          policy,
+        });
+      } catch {
+        trackDbOperation({
+          kind: 'read',
+          target: 'backup_runs.latest',
+          ok: false,
+          latencyMs: Date.now() - dbStart,
+        });
+        res.json({
+          success: true,
+          status: 'not_configured_yet',
+          latestBackup: null,
+          policy,
+          note: 'No se pudo consultar el historial de respaldos en este instante.',
+        });
+      }
     }
   );
 

@@ -177,14 +177,40 @@ export function HeroSection({
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (carouselPaused || prefersReduced) return;
-    const timer = window.setInterval(() => {
-      setActiveSlideIndex((prev) => (prev + 1) % SLIDE_ASSETS.length);
-    }, 5500);
-    return () => window.clearInterval(timer);
+
+    let timer: number | null = null;
+    const startTimer = () => {
+      if (timer !== null || (typeof document !== 'undefined' && document.hidden)) return;
+      timer = window.setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        setActiveSlideIndex((prev) => (prev + 1) % SLIDE_ASSETS.length);
+      }, 5500);
+    };
+    const stopTimer = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        stopTimer();
+      } else {
+        startTimer();
+      }
+    };
+
+    startTimer();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      stopTimer();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [carouselPaused]);
 
-  // Progressive conversation simulation choreography
+  // Progressive conversation simulation choreography (dev preview only)
   useEffect(() => {
+    if (import.meta.env.PROD) return;
     const prefersReduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -499,6 +525,8 @@ export function HeroSection({
               >
                 {heroSlides.map((slide, index) => {
                   const isActive = index === activeSlideIndex;
+                  const isNext = index === (activeSlideIndex + 1) % heroSlides.length;
+                  if (!isActive && !isNext) return null;
                   return (
                     <img
                       key={slide.id}
@@ -508,7 +536,7 @@ export function HeroSection({
                       height={900}
                       loading={index === 0 ? 'eager' : 'lazy'}
                       decoding="async"
-                      fetchPriority={index === 0 ? 'high' : undefined}
+                      fetchPriority={index === 0 ? 'high' : 'low'}
                       referrerPolicy="no-referrer"
                       aria-hidden={!isActive}
                       className={`absolute inset-0 w-full h-full object-cover ${slide.objectPosition} transition-opacity duration-700 ease-out-expo ${

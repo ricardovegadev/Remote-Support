@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { getConfiguredTierPriceUsd } from '../config/businessConfig';
 import { FEATURE_FLAGS } from '../config/features';
+import { PRICING_CONFIG } from '../config/pricing';
 import { useCurrency } from '../context/CurrencyContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useBusinessConfig } from '../hooks/useBusinessConfig';
@@ -267,12 +268,14 @@ export function LandingSections({
 
   const expressPriceUsd =
     businessConfig.serviceTiers[0]?.priceUsd ??
-    getConfiguredTierPriceUsd('Express $15', 'one_time', businessConfig) ??
-    15;
-  const minCommissionPct = businessConfig.commissionTiers[0]?.commissionPercent ?? 65;
+    getConfiguredTierPriceUsd('session_30', 'one_time', businessConfig) ??
+    PRICING_CONFIG.baseTicketUsd;
+  const minCommissionPct =
+    businessConfig.commissionTiers[0]?.commissionPercent ??
+    PRICING_CONFIG.commission.basePercent;
   const maxCommissionPct =
     businessConfig.commissionTiers[businessConfig.commissionTiers.length - 1]
-      ?.commissionPercent ?? 85;
+      ?.commissionPercent ?? PRICING_CONFIG.commission.incentiveMaxPercent;
 
   const handleCopyReferralLink = async () => {
     const baseUrl =
@@ -864,7 +867,7 @@ export function LandingSections({
                   {businessConfig.serviceTiers.map((rawTier, tierIdx) => {
                     const tier = getLocalizedServiceTier(rawTier, language);
                     const isFeatured = Boolean(tier.recommended);
-                    const isExpress = tier.id === 'Express $15';
+                    const isExpress = tier.id === 'session_30' || tier.id === 'Express $15';
                     const localTierPrice = formatPrice(tier.priceUsd);
                     const TierIcon = isFeatured
                       ? Sparkles

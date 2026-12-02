@@ -31,6 +31,8 @@ import {
   X,
 } from 'lucide-react';
 import { useCurrency } from '../context/CurrencyContext';
+import { useLanguage } from '../context/LanguageContext';
+import { getLocalizedTierFullLabel } from '../i18n/publicPortalTranslations';
 import { trackBehaviorEvent } from '../utils/analyticsTracker';
 import type {
   AgentInstallType,
@@ -426,6 +428,8 @@ export function ConnectionRoom({
   );
   const businessConfig = useBusinessConfig();
   const { formatPrice } = useCurrency();
+  const { language } = useLanguage();
+  const localizedServiceTier = getLocalizedTierFullLabel(ticket.service_tier, language);
   const tierPrice =
     getConfiguredTierPriceUsd(
       ticket.service_tier,
@@ -653,7 +657,7 @@ export function ConnectionRoom({
             let settled = Boolean(data.verified);
             if (!settled && data.stripeCheckoutPaid) {
               setPaymentSuccessNotice(
-                'Pago recibido · Esperando confirmación del webhook firmado de Stripe...'
+                'Pago recibido · Confirmando tu transacción con Stripe...'
               );
               settled = await pollWebhookSettlement('stripe', sessionId);
             }
@@ -661,7 +665,7 @@ export function ConnectionRoom({
               setPaymentSuccessNotice(null);
               setPaymentError(
                 data.error ??
-                  'Pago recibido en Stripe; el webhook firmado aún está en tránsito. Verifica nuevamente en unos segundos.'
+                  'Pago recibido en Stripe; aún estamos esperando la confirmación final. Verifica nuevamente en unos segundos.'
               );
               return;
             }
@@ -671,7 +675,7 @@ export function ConnectionRoom({
             await onConfirmPayment(ticket.id);
             setPendingExternalCheckout(null);
             setPaymentSuccessNotice(
-              'Pago confirmado por webhook firmado de Stripe. Tu Sala de Conexión ya está habilitada.'
+              'Pago confirmado con Stripe. Tu Sala de Conexión ya está habilitada.'
             );
           })
           .catch(() => {
@@ -719,7 +723,7 @@ export function ConnectionRoom({
             let settled = Boolean(data.verified);
             if (!settled && data.captured) {
               setPaymentSuccessNotice(
-                'Pago capturado · Esperando confirmación del webhook firmado de PayPal...'
+                'Pago recibido · Confirmando tu transacción con PayPal...'
               );
               settled = await pollWebhookSettlement('paypal', paypalToken);
             }
@@ -727,7 +731,7 @@ export function ConnectionRoom({
               setPaymentSuccessNotice(null);
               setPaymentError(
                 data.error ??
-                  'Captura recibida en PayPal; el webhook firmado aún está en tránsito. Verifica nuevamente en unos segundos.'
+                  'Pago recibido en PayPal; aún estamos esperando la confirmación final. Verifica nuevamente en unos segundos.'
               );
               return;
             }
@@ -737,7 +741,7 @@ export function ConnectionRoom({
             await onConfirmPayment(ticket.id);
             setPendingExternalCheckout(null);
             setPaymentSuccessNotice(
-              'Pago confirmado por webhook firmado de PayPal. Tu Sala de Conexión ya está habilitada.'
+              'Pago confirmado con PayPal. Tu Sala de Conexión ya está habilitada.'
             );
           })
           .catch(() => {
@@ -820,7 +824,7 @@ export function ConnectionRoom({
         let settled = Boolean(data.verified);
         if (!settled && data.stripeCheckoutPaid) {
           setPaymentSuccessNotice(
-            'Pago recibido · Esperando confirmación del webhook firmado de Stripe...'
+            'Pago recibido · Confirmando tu transacción con Stripe...'
           );
           settled = await pollWebhookSettlement('stripe', pendingExternalCheckout.sessionId);
         }
@@ -828,7 +832,7 @@ export function ConnectionRoom({
           setPaymentSuccessNotice(null);
           setPaymentError(
             data.error ??
-              'Pago recibido en Stripe; esperando la confirmación del webhook firmado. Vuelve a verificar en unos segundos.'
+              'Pago recibido en Stripe; aún estamos esperando la confirmación final. Vuelve a verificar en unos segundos.'
           );
           return;
         }
@@ -845,7 +849,7 @@ export function ConnectionRoom({
           metadata: { serviceTier: ticket.service_tier },
         });
         setPaymentSuccessNotice(
-          `Pago verificado por webhook con ${pendingExternalCheckout.methodLabel}. Tu Sala de Conexión ya está habilitada.`
+          `Pago verificado con ${pendingExternalCheckout.methodLabel}. Tu Sala de Conexión ya está habilitada.`
         );
       } else if (pendingExternalCheckout.gateway === 'paypal') {
         if (!pendingExternalCheckout.orderId) {
@@ -883,7 +887,7 @@ export function ConnectionRoom({
         let settled = Boolean(data.verified);
         if (!settled && data.captured) {
           setPaymentSuccessNotice(
-            'Pago capturado · Esperando confirmación del webhook firmado de PayPal...'
+            'Pago recibido · Confirmando tu transacción con PayPal...'
           );
           settled = await pollWebhookSettlement('paypal', pendingExternalCheckout.orderId);
         }
@@ -891,7 +895,7 @@ export function ConnectionRoom({
           setPaymentSuccessNotice(null);
           setPaymentError(
             data.error ??
-              'Captura recibida en PayPal; esperando confirmación del webhook firmado. Verifica nuevamente en unos segundos.'
+              'Pago recibido en PayPal; aún estamos esperando la confirmación final. Verifica nuevamente en unos segundos.'
           );
           return;
         }
@@ -901,7 +905,7 @@ export function ConnectionRoom({
         setPendingExternalCheckout(null);
         await onConfirmPayment(ticket.id);
         setPaymentSuccessNotice(
-          'Pago verificado por webhook con PayPal. Tu Sala de Conexión ya está habilitada.'
+          'Pago verificado con PayPal. Tu Sala de Conexión ya está habilitada.'
         );
       }
     } catch {
@@ -997,7 +1001,7 @@ export function ConnectionRoom({
         });
         if (!whRes.ok) {
           const whErr = (await whRes.json().catch(() => null)) as { error?: string } | null;
-          setPaymentError(whErr?.error ?? 'El webhook firmado sandbox rechazó el pago.');
+          setPaymentError(whErr?.error ?? 'No se pudo confirmar el pago de prueba.');
           return;
         }
 
@@ -1009,7 +1013,7 @@ export function ConnectionRoom({
         const confirmed = await onConfirmPayment(ticket.id);
         if (confirmed === false) return;
         setPaymentSuccessNotice(
-          `Pago confirmado por webhook firmado sandbox (${
+          `Pago confirmado (${
             method === 'google_pay' ? 'Google Pay' : 'Stripe'
           }). Tu Sala de Conexión ya está habilitada.`
         );
@@ -1075,7 +1079,7 @@ export function ConnectionRoom({
         });
         if (!whRes.ok) {
           const whErr = (await whRes.json().catch(() => null)) as { error?: string } | null;
-          setPaymentError(whErr?.error ?? 'El webhook firmado sandbox de PayPal rechazó el pago.');
+          setPaymentError(whErr?.error ?? 'No se pudo confirmar el pago de prueba con PayPal.');
           return;
         }
 
@@ -1107,7 +1111,7 @@ export function ConnectionRoom({
         ) {
           setPaymentError(
             captureData.error ??
-              'No se pudo confirmar la liquidación del pago vía webhook de PayPal.'
+              'No se pudo confirmar la liquidación del pago con PayPal.'
           );
           return;
         }
@@ -1122,7 +1126,7 @@ export function ConnectionRoom({
         const confirmed = await onConfirmPayment(ticket.id);
         if (confirmed === false) return;
         setPaymentSuccessNotice(
-          'Pago confirmado por webhook firmado sandbox (PayPal). Tu Sala de Conexión ya está habilitada.'
+          'Pago confirmado con PayPal. Tu Sala de Conexión ya está habilitada.'
         );
       }
     } catch {
@@ -1260,7 +1264,7 @@ export function ConnectionRoom({
                 onDismissRecoveryNotice?.();
               }}
               aria-label="Cerrar aviso de reconexión"
-              className="rounded-lg p-1 text-emerald-700 hover:bg-emerald-100 shrink-0 cursor-pointer"
+              className="min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] inline-flex items-center justify-center rounded-lg p-1.5 text-emerald-700 hover:bg-emerald-100 shrink-0 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
@@ -1326,7 +1330,7 @@ export function ConnectionRoom({
                     <span>
                       {ticket.status === 'paused_disconnected'
                         ? 'Sesión en pausa · Enlace de recuperación enviado'
-                        : 'Sesión pausada · Reloj SLA congelado'}
+                        : 'Sesión pausada · Tiempo de atención congelado'}
                     </span>
                   </span>
                   <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-white border border-amber-300 text-amber-900 text-[11px] font-semibold">
@@ -1338,7 +1342,7 @@ export function ConnectionRoom({
                 </h2>
                 <p className="text-amber-900 leading-relaxed break-words">
                   {ticket.pause_reason ||
-                    'Congelamos el reloj SLA y tu pre-autorización de pago. Cuando recuperes conexión, abre el enlace de recuperación enviado a tu correo y tu especialista retomará el soporte exactamente donde quedó.'}
+                    'Pausamos el tiempo de atención y tu pre-autorización de pago. Cuando recuperes conexión, abre el enlace de recuperación enviado a tu correo y tu especialista retomará el soporte exactamente donde quedó.'}
                 </p>
                 {ticket.reconnect_expires_at && (
                   <p className="text-[11px] font-semibold text-amber-950">
@@ -1405,8 +1409,16 @@ export function ConnectionRoom({
                   id="price-adjustment-card-heading"
                   className="text-base sm:text-lg font-bold text-[#0B1528]"
                 >
-                  Tu especialista propone cambiar de {ticket.price_adjustment_proposal.current_tier} a{' '}
-                  {ticket.price_adjustment_proposal.proposed_tier}
+                  Tu especialista propone cambiar de{' '}
+                  {getLocalizedTierFullLabel(
+                    ticket.price_adjustment_proposal.current_tier,
+                    language
+                  )}{' '}
+                  a{' '}
+                  {getLocalizedTierFullLabel(
+                    ticket.price_adjustment_proposal.proposed_tier,
+                    language
+                  )}
                 </h2>
                 <p className="text-xs text-slate-600 leading-relaxed">
                   <strong>Justificación técnica:</strong>{' '}
@@ -1448,7 +1460,7 @@ export function ConnectionRoom({
                       setAdjustmentError(res.error ?? 'No se pudo registrar tu decisión.');
                     } else {
                       setAdjustmentNotice(
-                        `Mantuviste tu plan actual (${ticket.service_tier}) sin cambios de tarifa.`
+                        `Mantuviste tu plan actual (${localizedServiceTier}) sin cambios de tarifa.`
                       );
                     }
                   } finally {
@@ -1473,7 +1485,10 @@ export function ConnectionRoom({
                       setAdjustmentError(res.error ?? 'No se pudo autorizar el ajuste.');
                     } else {
                       setAdjustmentNotice(
-                        `Autorizaste la actualización a ${ticket.price_adjustment_proposal?.proposed_tier}. Tu especialista continuará con la reparación avanzada.`
+                        `Autorizaste la actualización a ${getLocalizedTierFullLabel(
+                          ticket.price_adjustment_proposal?.proposed_tier ?? ticket.service_tier,
+                          language
+                        )}. Tu especialista continuará con la reparación avanzada.`
                       );
                     }
                   } finally {
@@ -2063,7 +2078,7 @@ export function ConnectionRoom({
               </h1>
               <p className="text-sm text-slate-300 mt-2">
                 {ticket.client_name} · {ticket.client_email} · {ticket.os_type} ·{' '}
-                {ticket.service_tier}
+                {localizedServiceTier}
               </p>
             </div>
 
@@ -2242,7 +2257,7 @@ export function ConnectionRoom({
                 <div>
                   <dt className="text-slate-500">Servicio contratado</dt>
                   <dd className="font-semibold text-[#0B192C] mt-0.5">
-                    {ticket.service_tier}
+                    {localizedServiceTier}
                   </dd>
                 </div>
                 <div>
@@ -2378,7 +2393,7 @@ export function ConnectionRoom({
                           ? `Pre-autorizado · Retenido hasta confirmar cierre (USD $${displayedPaidUsd.toFixed(2)})`
                           : ticket.payment_status === 'voided'
                           ? 'Retención anulada ($0 cobrado)'
-                          : `Pendiente · USD $${computedTotalUsd.toFixed(2)} (${ticket.service_tier})`}
+                          : `Pendiente · USD $${computedTotalUsd.toFixed(2)} (${localizedServiceTier})`}
                       </p>
                     </div>
                   </div>
@@ -2421,7 +2436,7 @@ export function ConnectionRoom({
                         <div className="bg-[#F8FAFC] border border-slate-200 rounded-xl p-4 space-y-3">
                           <div className="flex items-center justify-between gap-2 text-xs">
                             <span className="font-semibold text-[#0B192C]">
-                              {ticket.service_tier} ({formatCategoryForOs(ticket.category, ticket.os_type)})
+                              {localizedServiceTier} ({formatCategoryForOs(ticket.category, ticket.os_type)})
                             </span>
                             <span className="font-bold text-emerald-700 tabular-nums text-base text-right">
                               {formatPrice(computedTotalUsd, {
@@ -2625,7 +2640,7 @@ export function ConnectionRoom({
                       >
                         <div className="space-y-1">
                           <p className="text-sm font-semibold text-[#0B192C]">
-                            Retención liberada sin cargo · {ticket.service_tier}
+                            Retención liberada sin cargo · {localizedServiceTier}
                           </p>
                           <p className="text-xs text-slate-600">
                             Esta solicitud no generó cobro alguno ($0.00 USD). Puedes iniciar una
@@ -2648,7 +2663,7 @@ export function ConnectionRoom({
                           />
                           <div>
                             <p className="text-sm font-semibold text-emerald-950">
-                              Pago confirmado y verificado · {ticket.service_tier}
+                              Pago confirmado y verificado · {localizedServiceTier}
                             </p>
                             <p className="text-xs text-emerald-800 mt-0.5">
                               {paymentSuccessNotice ??
@@ -3320,14 +3335,14 @@ export function ConnectionRoom({
                             setPrivacyOtpInput('');
                             setPrivacyOtpError(null);
                           }}
-                          className="px-3 py-1 font-medium text-slate-700 bg-white border border-slate-300 rounded-md"
+                          className="min-h-[44px] sm:min-h-[34px] px-3 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md"
                         >
                           Cancelar
                         </button>
                         <button
                           type="submit"
                           disabled={privacyOtpBusy || privacyOtpInput.length !== 6}
-                          className="px-3 py-1 font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-slate-400 rounded-md"
+                          className="min-h-[44px] sm:min-h-[34px] px-3 py-1.5 font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-slate-400 rounded-md"
                         >
                           {privacyOtpBusy
                             ? 'Verificando...'
@@ -3368,7 +3383,7 @@ export function ConnectionRoom({
                               })
                               .finally(() => setPrivacyOtpBusy(false));
                           }}
-                          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-[#0B192C] bg-[#F8FAFC] hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors disabled:opacity-60"
+                          className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-[#0B192C] bg-[#F8FAFC] hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors disabled:opacity-60"
                         >
                           <Download className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
                           <span>Descargar mis datos (JSON)</span>
@@ -3386,7 +3401,7 @@ export function ConnectionRoom({
                               <button
                                 type="button"
                                 onClick={() => setConfirmAnonymizeOpen(false)}
-                                className="px-3 py-1 font-medium text-slate-700 bg-white border border-slate-300 rounded-md"
+                                className="min-h-[44px] sm:min-h-[34px] px-3 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md"
                               >
                                 Cancelar
                               </button>
@@ -3419,7 +3434,7 @@ export function ConnectionRoom({
                                     })
                                     .finally(() => setPrivacyOtpBusy(false));
                                 }}
-                                className="px-3 py-1 font-semibold text-white bg-red-700 hover:bg-red-800 disabled:bg-slate-400 rounded-md"
+                                className="min-h-[44px] sm:min-h-[34px] px-3 py-1.5 font-semibold text-white bg-red-700 hover:bg-red-800 disabled:bg-slate-400 rounded-md"
                               >
                                 Enviar código OTP al correo
                               </button>
@@ -3429,7 +3444,7 @@ export function ConnectionRoom({
                           <button
                             type="button"
                             onClick={() => setConfirmAnonymizeOpen(true)}
-                            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-red-700 bg-white hover:bg-red-50 border border-red-200 rounded-lg transition-colors"
+                            className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-red-700 bg-white hover:bg-red-50 border border-red-200 rounded-lg transition-colors"
                           >
                             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                             <span>Eliminar mis datos personales</span>

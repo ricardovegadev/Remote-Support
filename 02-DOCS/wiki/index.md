@@ -28,6 +28,8 @@ Spec-Driven Development configuration and non-negotiables.
 | [Plan: Closure Evidence & No-Show](sdd/plans/closure-evidence-no-show.md) | Technical blueprint, SQL migration, and Slice 1–4 map | 2026-11-30 | 1.0 |
 | [Spec: Auto-Capture 48h & Scheduler](sdd/specs/auto-capture-48h-scheduler.md) | Clarified WHAT/WHY for Phase 7 (48h auto-capture, dispute/evidence guards, OIDC) | 2026-11-30 | 1.0 |
 | [Plan: Auto-Capture 48h & Scheduler](sdd/plans/auto-capture-48h-scheduler.md) | Technical blueprint, SQL migration, and Slice 1–3 map | 2026-11-30 | 1.0 |
+| [Spec: Admin Dev Analytics](sdd/specs/admin-net-analytics.md) | Clarified WHAT/WHY for traffic, active users, DB pressure, and scaling/security alerts | 2026-12-01 | 1.0 |
+| [Plan: Admin Dev Analytics](sdd/plans/admin-net-analytics.md) | Technical blueprint and Slice 1–3 map (zero Supabase overhead) | 2026-12-01 | 1.0 |
 
 ## operations
 
@@ -36,6 +38,14 @@ Operational tooling for external providers (`01-TOOLS/`).
 | Article | Summary | Updated | Score |
 |---------|---------|---------|-------|
 | [Operational Tooling Overview](operations/tooling-overview.md) | Catalog of `STRIPE`, `GOOGLE_AI`, and `SUPABASE` CLI smoke-tests | 2026-11-30 | 1.0 |
+
+## ops
+
+Operational runbooks, backups, and disaster recovery procedures.
+
+| Article | Summary | Updated | Score |
+|---------|---------|---------|-------|
+| [Disaster Recovery & Automated Backup Runbook](ops/disaster-recovery.md) | RPO 24h / RTO 30m, SHA-256 verification, `pg_restore`, and pre-reset snapshot policy | 2026-12-02 | 1.0 |
 
 ## stack
 

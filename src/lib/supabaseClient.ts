@@ -42,25 +42,46 @@ export function getSupabaseClient(): SupabaseClient | null {
   return cachedClient;
 }
 
+const MAX_ROOM_SCOPED_CLIENTS = 10;
+const roomScopedClientCache = new Map<string, SupabaseClient>();
+
 /**
- * Creates a room-scoped Supabase client passing `x-ticket-code` and `x-ticket-token`
- * headers so anonymous clients pass RLS strictly for their own ticket & messages.
+ * Creates (or returns a cached) room-scoped Supabase client passing `x-ticket-code`
+ * and `x-ticket-token` headers so anonymous clients pass RLS strictly for their own ticket & messages.
  */
 export function getRoomScopedSupabaseClient(
   ticketCode: string,
   sessionToken: string
 ): SupabaseClient | null {
   if (!isSupabaseConfigured() || !supabaseUrl || !supabaseAnonKey) return null;
-  return createClient(supabaseUrl, supabaseAnonKey, {
+  const normalizedCode = ticketCode.trim().toUpperCase();
+  const normalizedToken = sessionToken.trim();
+  const cacheKey = `${normalizedCode}:${normalizedToken}`;
+
+  const existing = roomScopedClientCache.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+
+  if (roomScopedClientCache.size >= MAX_ROOM_SCOPED_CLIENTS) {
+    const oldestKey = roomScopedClientCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      roomScopedClientCache.delete(oldestKey);
+    }
+  }
+
+  const client = createClient(supabaseUrl, supabaseAnonKey, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
     },
     global: {
       headers: {
-        'x-ticket-code': ticketCode,
-        'x-ticket-token': sessionToken,
+        'x-ticket-code': normalizedCode,
+        'x-ticket-token': normalizedToken,
       },
     },
   });
+  roomScopedClientCache.set(cacheKey, client);
+  return client;
 }

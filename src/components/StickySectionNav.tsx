@@ -12,7 +12,12 @@ export function StickySectionNav() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const handleScroll = () => {
+    let rafId: number | null = null;
+    let lastActive = 'hero';
+
+    const updateActiveSection = () => {
+      rafId = null;
+      if (window.innerWidth < 1500) return;
       const scrollPosition = window.scrollY + window.innerHeight * 0.35;
       for (const id of SECTION_IDS) {
         const el = document.getElementById(id);
@@ -20,16 +25,31 @@ export function StickySectionNav() {
           const top = el.offsetTop;
           const height = el.offsetHeight;
           if (scrollPosition >= top && scrollPosition < top + height) {
-            setActiveId(id);
+            if (id !== lastActive) {
+              lastActive = id;
+              setActiveId(id);
+            }
             break;
           }
         }
       }
     };
 
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    handleScroll();
-    return () => window.removeEventListener('scroll', handleScroll);
+    const scheduleUpdate = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(updateActiveSection);
+    };
+
+    window.addEventListener('scroll', scheduleUpdate, { passive: true });
+    window.addEventListener('resize', scheduleUpdate, { passive: true });
+    scheduleUpdate();
+    return () => {
+      window.removeEventListener('scroll', scheduleUpdate);
+      window.removeEventListener('resize', scheduleUpdate);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
   }, []);
 
   const scrollToSection = (id: string) => {
@@ -42,7 +62,7 @@ export function StickySectionNav() {
   return (
     <nav
       aria-label={t.navAria}
-      className="fixed right-6 top-1/2 -translate-y-1/2 z-45 hidden lg:flex flex-col items-center gap-3 bg-white/85 dark:bg-[#0E1C36]/90 backdrop-blur-md border border-slate-200/80 dark:border-[#243B63] rounded-full py-4 px-2 shadow-xl shadow-slate-900/8 dark:shadow-black/40 pointer-events-auto"
+      className="fixed right-6 top-1/2 -translate-y-1/2 z-45 hidden min-[1500px]:flex flex-col items-center gap-3 bg-white/85 dark:bg-[#0E1C36]/90 backdrop-blur-md border border-slate-200/80 dark:border-[#243B63] rounded-full py-4 px-2 shadow-xl shadow-slate-900/8 dark:shadow-black/40 pointer-events-auto"
     >
       {SECTION_IDS.map((id) => {
         const isActive = activeId === id;

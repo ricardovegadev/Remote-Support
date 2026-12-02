@@ -671,7 +671,24 @@ export type AdminTab =
   | 'plans'
   | 'commissions_access'
   | 'analytics'
-  | 'telemetry';
+  | 'telemetry'
+  | 'net_analytics'
+  | 'dev_docs';
+
+export type DevAccessScope =
+  | 'dev_backend'
+  | 'dev_frontend'
+  | 'dev_db'
+  | 'full_owner';
+
+export type DevDocsSection =
+  | 'architecture'
+  | 'env_vars'
+  | 'api_contracts'
+  | 'database_rls'
+  | 'frontend_ui'
+  | 'memory_docs'
+  | 'permissions_matrix';
 
 export type ServicePlanGroup =
   | 'one_time'
@@ -750,6 +767,7 @@ export interface AdminTelemetrySnapshot {
     rssMb: number;
     heapUsedMb: number;
     heapTotalMb: number;
+    heapLimitMb: number;
     heapUsedPercent: number;
     totalSystemMb: number;
     freeSystemMb: number;
@@ -772,6 +790,132 @@ export interface AdminTelemetrySnapshot {
       behavioralEvents: number;
     };
   };
+}
+
+export type NetAnalyticsAlertSeverity = 'info' | 'warning' | 'critical';
+
+export type NetAnalyticsAlertCategory =
+  | 'security'
+  | 'database'
+  | 'scaling'
+  | 'providers';
+
+export interface NetAnalyticsAlert {
+  id: string;
+  category: NetAnalyticsAlertCategory;
+  severity: NetAnalyticsAlertSeverity;
+  title: string;
+  detail: string;
+  metricValue: string;
+  threshold: string;
+  recommendedAction: string;
+}
+
+export interface NetAnalyticsEndpointStat {
+  method: string;
+  route: string;
+  requests: number;
+  requestsLast5m: number;
+  errors4xx: number;
+  errors429: number;
+  errors5xx: number;
+  avgLatencyMs: number;
+  p95LatencyMs: number;
+  ingressBytes: number;
+  egressBytes: number;
+}
+
+export interface NetAnalyticsTopTalker {
+  maskedIp: string;
+  requestsLast5m: number;
+  errors4xxLast5m: number;
+  errors429Last5m: number;
+  egressBytesLast5m: number;
+  topRoute: string;
+}
+
+export interface NetAnalyticsProviderStat {
+  provider: 'supabase' | 'gemini' | 'stripe' | 'paypal' | 'resend';
+  label: string;
+  totalCalls: number;
+  callsLast5m: number;
+  errors: number;
+  errorRatePercent: number;
+  avgLatencyMs: number;
+}
+
+export interface NetAnalyticsSnapshot {
+  success?: boolean;
+  collectedAt: string;
+  zeroDbQueriesGuaranteed: true;
+  healthStatus: 'healthy' | 'warning' | 'critical';
+  healthScore: number;
+  runtime: {
+    uptimeSeconds: number;
+    uptimeFormatted: string;
+    cpuCores: number;
+    cpuLoadPercent: number;
+    rssMb: number;
+    heapUsedMb: number;
+    heapTotalMb: number;
+    heapLimitMb: number;
+    heapUsedPercent: number;
+  };
+  traffic: {
+    totalRequests: number;
+    requestsLast1m: number;
+    requestsLast5m: number;
+    rpm1m: number;
+    rpm5m: number;
+    ingressBytesTotal: number;
+    egressBytesTotal: number;
+    ingressBytesLast5m: number;
+    egressBytesLast5m: number;
+    errors4xxTotal: number;
+    errors429Total: number;
+    errors5xxTotal: number;
+    errors4xxLast5m: number;
+    errors429Last5m: number;
+    errors5xxLast5m: number;
+    authDeniedLast5m: number;
+    errorRatePercent: number;
+    p50LatencyMs: number;
+    p95LatencyMs: number;
+    avgLatencyMs: number;
+  };
+  activeUsers: {
+    activeClients5m: number;
+    activeOperators5m: number;
+    activeOperators15m: number;
+    operatorsByRole: {
+      owner: number;
+      admin: number;
+      supervisor: number;
+      technician: number;
+    };
+  };
+  dbTraffic: {
+    totalCalls: number;
+    callsLast1m: number;
+    callsLast5m: number;
+    callsPerMinute: number;
+    reads: number;
+    writes: number;
+    rpc: number;
+    errors: number;
+    errorRatePercent: number;
+    avgLatencyMs: number;
+    topTargets: Array<{
+      target: string;
+      kind: 'read' | 'write' | 'rpc';
+      calls: number;
+      errors: number;
+    }>;
+  };
+  externalProviders: NetAnalyticsProviderStat[];
+  topEndpoints: NetAnalyticsEndpointStat[];
+  topTalkers: NetAnalyticsTopTalker[];
+  alerts: NetAnalyticsAlert[];
 }
 
 export type AnalyticsDateRange = '7d' | '30d' | '90d' | 'all';

@@ -49,7 +49,7 @@ import {
 import {
   formatServerUptime,
   pushServerTelemetry,
-  recordHttpSample,
+  recordHttpTrafficSample,
   serverHttpMetrics,
   serverStartTimeMs,
   serverTelemetryEvents,
@@ -189,10 +189,35 @@ export function createServerApp(deps: ServerAppDeps = {}) {
   });
   app.use((req, res, next) => {
     const startedAt = process.hrtime.bigint();
+    const rawReqLength = req.headers['content-length'];
+    const parsedReqBytes =
+      typeof rawReqLength === 'string' ? Number(rawReqLength) : 0;
+    const ingressBytes =
+      Number.isFinite(parsedReqBytes) && parsedReqBytes > 0 ? parsedReqBytes : 0;
     res.on('finish', () => {
-      if (req.path.startsWith('/api/')) {
+      const rawPath = req.originalUrl || req.path;
+      if (rawPath.startsWith('/api/')) {
         const elapsedMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000;
-        recordHttpSample(res.statusCode, elapsedMs);
+        const rawResLength = res.getHeader('content-length');
+        const parsedResBytes =
+          typeof rawResLength === 'number'
+            ? rawResLength
+            : typeof rawResLength === 'string'
+              ? Number(rawResLength)
+              : 0;
+        const egressBytes =
+          Number.isFinite(parsedResBytes) && parsedResBytes > 0
+            ? parsedResBytes
+            : 0;
+        recordHttpTrafficSample({
+          method: req.method,
+          path: rawPath,
+          statusCode: res.statusCode,
+          durationMs: elapsedMs,
+          ingressBytes,
+          egressBytes,
+          rawIp: resolveTrustedClientIp(req),
+        });
       }
     });
     next();

@@ -4,6 +4,25 @@ import http from 'node:http';
 import { spawn, type ChildProcess } from 'node:child_process';
 import Stripe from 'stripe';
 
+// Isolate HTTP tests from local workspace .env credentials so npm test is 100% deterministic.
+const ISOLATED_TEST_ENV: Record<string, string> = {
+  SUPABASE_URL: 'https://YOUR_PROJECT_ID.supabase.co',
+  VITE_SUPABASE_URL: 'https://YOUR_PROJECT_ID.supabase.co',
+  SUPABASE_SERVICE_ROLE_KEY: 'YOUR_SERVICE_ROLE_KEY',
+  VITE_SUPABASE_ANON_KEY: 'YOUR_ANON_KEY',
+  STRIPE_SECRET_KEY: '',
+  STRIPE_WEBHOOK_SECRET: '',
+  PAYPAL_CLIENT_ID: '',
+  PAYPAL_CLIENT_SECRET: '',
+  PAYPAL_WEBHOOK_ID: '',
+  SMTP_HOST: '',
+  SMTP_USER: '',
+  SMTP_PASS: '',
+  RESEND_API_KEY: '',
+  PAYMENTS_MODE: 'sandbox',
+};
+Object.assign(process.env, ISOLATED_TEST_ENV);
+
 function waitForHealth(port: number, timeoutMs = 8000): Promise<void> {
   const start = Date.now();
   return new Promise((resolve, reject) => {
@@ -34,6 +53,7 @@ function startServerProcess(
   return spawn(process.execPath, ['./node_modules/tsx/dist/cli.mjs', 'server.ts', `--port=${port}`], {
     env: {
       ...process.env,
+      ...ISOLATED_TEST_ENV,
       DISABLE_HMR: 'true',
       ...envOverrides,
     },
@@ -3529,6 +3549,15 @@ test('Fase 3 HTTP: atomic ticket claim prevents concurrent technician collisions
     const statuses = [claimA.status, claimB.status].sort();
     assert.deepEqual(statuses, [200, 409]);
 
+    const winnerRes = claimA.status === 200 ? claimA : claimB;
+    const winnerJson = (await winnerRes.json()) as {
+      success: boolean;
+      ticket: Record<string, unknown>;
+    };
+    assert.equal(winnerJson.success, true);
+    assert.equal('client_session_token' in winnerJson.ticket, false);
+    assert.equal(winnerJson.ticket.client_session_token, undefined);
+
     const clientView = await fetch(`${baseUrl}/api/tickets/${created.ticket_code}`, {
       headers: { 'x-ticket-token': created.client_session_token },
     });
@@ -3545,6 +3574,126 @@ test('Fase 3 HTTP: atomic ticket claim prevents concurrent technician collisions
     assert.ok(clientJson.ticket.assigned_technician_name);
     assert.equal(clientJson.ticket.assigned_technician_specialty, 'VPN y acceso remoto');
     assert.equal(clientJson.ticket.assigned_technician_verified, true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Server GET /api/admin/net-analytics enforces owner/admin RBAC, tracks inbound/outbound traffic, masks IPs, and guarantees 0 DB queries', async () => {
+  const { createServerApp } = await import('../../server.ts');
+
+  const app = createServerApp({
+    verifyOperatorToken: async (token) => {
+      if (token === 'dev_owner') return { userId: 'owner-dev-1', role: 'owner' };
+      if (token === 'dev_tech') return { userId: 'tech-dev-1', role: 'technician' };
+      return null;
+    },
+  });
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    // 1. Anonymous -> 401
+    const unauth = await fetch(`${baseUrl}/api/admin/net-analytics`);
+    assert.equal(unauth.status, 401);
+
+    // 2. Technician -> 403
+    const techDenied = await fetch(`${baseUrl}/api/admin/net-analytics`, {
+      headers: { Authorization: 'Bearer dev_tech' },
+    });
+    assert.equal(techDenied.status, 403);
+
+    // 3. Generate a sample request with a dynamic ticket code to verify route normalization
+    await fetch(`${baseUrl}/api/tickets/RS-9999`);
+
+    // 4. Owner -> 200 with bounded in-memory snapshot
+    const ownerRes = await fetch(`${baseUrl}/api/admin/net-analytics`, {
+      headers: { Authorization: 'Bearer dev_owner' },
+    });
+    assert.equal(ownerRes.status, 200);
+    const data = (await ownerRes.json()) as {
+      success: boolean;
+      zeroDbQueriesGuaranteed: boolean;
+      healthStatus: string;
+      healthScore: number;
+      traffic: {
+        totalRequests: number;
+        requestsLast5m: number;
+        egressBytesTotal: number;
+        authDeniedLast5m: number;
+      };
+      activeUsers: {
+        activeClients5m: number;
+        activeOperators5m: number;
+      };
+      dbTraffic: {
+        totalCalls: number;
+      };
+      topEndpoints: Array<{ method: string; route: string; requests: number }>;
+      topTalkers: Array<{ maskedIp: string; requestsLast5m: number }>;
+      alerts: Array<{ id: string; severity: string; recommendedAction: string }>;
+    };
+
+    assert.equal(data.success, true);
+    assert.equal(data.zeroDbQueriesGuaranteed, true);
+    assert.ok(['healthy', 'warning', 'critical'].includes(data.healthStatus));
+    assert.ok(data.healthScore >= 0 && data.healthScore <= 100);
+    assert.ok(data.traffic.totalRequests >= 3);
+    assert.ok(data.traffic.requestsLast5m >= 3);
+    assert.ok(data.traffic.egressBytesTotal > 0);
+    assert.ok(data.traffic.authDeniedLast5m >= 2);
+    assert.ok(data.activeUsers.activeOperators5m >= 1);
+
+    // 4b. Trigger a prefix-mounted /api/payments/* request and verify it is captured (delta >= 2: /api/admin/net-analytics + /api/payments/check)
+    await fetch(`${baseUrl}/api/payments/check`);
+
+    // 5. Second call must NOT increment dbTraffic.totalCalls (0 DB queries in handler)
+    const secondOwnerRes = await fetch(`${baseUrl}/api/admin/net-analytics`, {
+      headers: { Authorization: 'Bearer dev_owner' },
+    });
+    assert.equal(secondOwnerRes.status, 200);
+    const secondData = (await secondOwnerRes.json()) as {
+      traffic: { totalRequests: number };
+      dbTraffic: { totalCalls: number };
+    };
+    assert.equal(secondData.dbTraffic.totalCalls, data.dbTraffic.totalCalls);
+    assert.ok(
+      secondData.traffic.totalRequests >= data.traffic.totalRequests + 2,
+      'Expected prefix-mounted /api/payments/* request to be captured via req.originalUrl'
+    );
+
+    // Normalized route must redact RS-9999 -> :code
+    assert.ok(
+      data.topEndpoints.some((ep) => ep.route === '/api/tickets/:code'),
+      'Expected /api/tickets/:code in topEndpoints'
+    );
+    assert.ok(
+      !data.topEndpoints.some((ep) => ep.route.includes('RS-9999')),
+      'Raw ticket code RS-9999 must not appear in topEndpoints'
+    );
+
+    // Top talkers must mask IPs (never raw 127.0.0.1)
+    assert.ok(data.topTalkers.length >= 1);
+    for (const talker of data.topTalkers) {
+      assert.ok(
+        !talker.maskedIp.includes('127.0.0.1'),
+        `Unmasked IP leaked: ${talker.maskedIp}`
+      );
+      assert.ok(
+        talker.maskedIp.endsWith('.xxx') ||
+          talker.maskedIp.endsWith('::xxxx') ||
+          talker.maskedIp === 'unknown',
+        `Unexpected IP mask format: ${talker.maskedIp}`
+      );
+    }
+
+    assert.ok(Array.isArray(data.alerts) && data.alerts.length >= 1);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

@@ -1211,42 +1211,63 @@ export function TechPortalView({
             </div>
           )}
 
-          {activeSection === 'overview' && (
-            <div className="space-y-6">
-              <DashboardOverview
-                organization={activeOrg}
-                tickets={orgTickets}
-                members={orgMembers}
-                sessions={orgSessions}
-                aiAgents={orgAiAgents}
-                supabaseConfigured={supabaseConfigured}
-                operatorRole={operatorRole}
-                searchQuery={globalSearchQuery}
-                onNavigateSection={setActiveSection}
-                onSelectTicket={(ticketId) => {
-                  selectTicketExplicitly(ticketId);
-                  setActiveSection('tickets');
-                }}
-                onOpenNewTicketModal={() => setNewTicketModalOpen(true)}
-              />
-              <TechnicianEarningsCard
-                tickets={orgTickets}
-                technicianName={operatorDisplayName}
-              />
-              <Suspense
-                fallback={
-                  <div className="p-8 text-center text-xs text-slate-500 bg-white border border-[#E5E9F2] rounded-2xl">
-                    Cargando gráfico financiero...
-                  </div>
-                }
-              >
-                <TechnicianEarningsChart
+          {activeSection === 'overview' && (() => {
+            const currentTechIds = new Set(
+              [operatorUserId, activeTechId].filter((id): id is string => Boolean(id))
+            );
+            const scopedEarningsTickets =
+              operatorRole === 'technician'
+                ? orgTickets.filter(
+                    (t) =>
+                      (t.assigned_to && currentTechIds.has(t.assigned_to)) ||
+                      (t.assigned_technician_id &&
+                        currentTechIds.has(t.assigned_technician_id))
+                  )
+                : orgTickets;
+            const scopedPayouts =
+              operatorRole === 'technician'
+                ? payouts.filter((p) => currentTechIds.has(p.technician_id))
+                : payouts;
+
+            return (
+              <div className="space-y-6">
+                <DashboardOverview
+                  organization={activeOrg}
                   tickets={orgTickets}
-                  payouts={payouts}
+                  members={orgMembers}
+                  sessions={orgSessions}
+                  aiAgents={orgAiAgents}
+                  supabaseConfigured={supabaseConfigured}
+                  operatorRole={operatorRole}
+                  searchQuery={globalSearchQuery}
+                  onNavigateSection={setActiveSection}
+                  onSelectTicket={(ticketId) => {
+                    selectTicketExplicitly(ticketId);
+                    setActiveSection('tickets');
+                  }}
+                  onOpenNewTicketModal={() => setNewTicketModalOpen(true)}
                 />
-              </Suspense>
-            </div>
-          )}
+                <TechnicianEarningsCard
+                  tickets={scopedEarningsTickets}
+                  technicianName={operatorDisplayName}
+                  operatorRole={operatorRole}
+                />
+                <Suspense
+                  fallback={
+                    <div className="p-8 text-center text-xs text-slate-500 bg-white border border-[#E5E9F2] rounded-2xl">
+                      Cargando gráfico financiero...
+                    </div>
+                  }
+                >
+                  <TechnicianEarningsChart
+                    tickets={scopedEarningsTickets}
+                    payouts={scopedPayouts}
+                    operatorRole={operatorRole}
+                  />
+                </Suspense>
+              </div>
+            );
+          })()}
 
           {activeSection === 'tickets' && (
             <TicketsInboxView
@@ -1320,13 +1341,14 @@ export function TechPortalView({
             />
           )}
 
-          {activeSection === 'analytics' && (
+          {activeSection === 'analytics' && canAccessSection(operatorRole, 'analytics') && (
             <AnalyticsView
               tickets={orgTickets}
               sessions={orgSessions}
               devices={orgDevices}
               aiAgents={orgAiAgents}
               organization={activeOrg}
+              operatorRole={operatorRole}
             />
           )}
 

@@ -8,6 +8,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { PRICING_CONFIG } from '../config/pricing';
 import {
   LEGAL_TERMS_VERSION,
   NDA_CLIENT_VERSION,
@@ -80,7 +81,7 @@ export function LegalDocsModal({
             type="button"
             onClick={onClose}
             aria-label="Cerrar documentación legal"
-            className="p-1.5 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-2 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
           >
             <X className="w-5 h-5" />
           </button>
@@ -102,7 +103,7 @@ export function LegalDocsModal({
                 role="tab"
                 aria-selected={active}
                 onClick={() => onSelectTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-t-md ${
+                className={`min-h-[44px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-t-md ${
                   active
                     ? 'border-[#2563EB] text-[#0B192C] bg-white'
                     : 'border-transparent text-slate-600 hover:text-[#0B192C]'
@@ -401,16 +402,17 @@ export function LegalDocsModal({
                     <p className="text-xs text-slate-700 mt-0.5">
                       El especialista colabora exclusivamente bajo modalidad de{' '}
                       <strong>contratista independiente</strong> (prestador autónomo de servicios,
-                      sin relación laboral ni exclusividad horaria). Las comisiones vigentes
-                      (65 % / 75 % / 80 % / 85 %) se calculan estrictamente sobre el{' '}
+                      sin relación laboral ni exclusividad horaria). Las comisiones vigentes (
+                      {PRICING_CONFIG.commission.basePercent} % base, con incentivos de{' '}
+                      {PRICING_CONFIG.commission.incentiveMinPercent} % a{' '}
+                      {PRICING_CONFIG.commission.incentiveMaxPercent} %) se calculan estrictamente
+                      sobre el{' '}
                       <strong>ingreso neto tras descontar comisiones de pasarela de pago</strong>{' '}
                       (Stripe, PayPal o Google Pay) una vez confirmada la resolución por el cliente
                       o cumplida la ventana de auto-captura de 48 horas. Cada pago entra en{' '}
                       <strong>custodia de garantía de 48 horas</strong> y se liquida mediante{' '}
-                      <strong>lotes semanales</strong> (estado{' '}
-                      <span className="font-mono">paid_out</span>); si la incidencia no se resuelve
-                      y se anula la retención (<span className="font-mono">void</span>), no se
-                      genera comisión.
+                      <strong>lotes semanales</strong>; si la incidencia no se resuelve y se anula
+                      la retención sin costo, no se genera comisión.
                     </p>
                   </div>
                 </div>
@@ -444,8 +446,7 @@ export function LegalDocsModal({
                   </li>
                   <li>
                     <strong>Anulación sin costo ($0 comisión):</strong> si tu problema de software
-                    no puede resolverse durante la sesión, anulamos la pre-autorización (
-                    <span className="font-mono">void</span>) con{' '}
+                    no puede resolverse durante la sesión, anulamos la pre-autorización con{' '}
                     <strong>$0 en cargos y sin comisiones</strong>, liberando el saldo en tu banco
                     o cuenta original.
                   </li>
@@ -560,7 +561,7 @@ export function LegalDocsModal({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-xs font-semibold text-white bg-[#0B192C] hover:bg-[#0F172A] rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+            className="min-h-[44px] px-5 py-2 text-xs font-semibold text-white bg-[#0B192C] hover:bg-[#0F172A] rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
           >
             Entendido
           </button>

@@ -2527,7 +2527,30 @@ export function createTicketRouter({
     try {
       const supabase = getSupabaseAdmin();
       if (supabase) {
-        const { data, error } = await supabase
+        let allowedOrgIds: string[] | null = null;
+        if (opAuth.operator.role !== 'owner') {
+          const { data: memberships, error: memErr } = await supabase
+            .from('organization_members')
+            .select('organization_id')
+            .eq('user_id', opAuth.operator.userId)
+            .eq('status', 'active');
+          if (memErr) {
+            res.status(500).json({
+              success: false,
+              error: 'No se pudo validar la membresía de organización para la bolsa de tickets.',
+            });
+            return;
+          }
+          allowedOrgIds = (memberships ?? [])
+            .map((m) => (typeof m.organization_id === 'string' ? m.organization_id : ''))
+            .filter(Boolean);
+          if (allowedOrgIds.length === 0) {
+            res.json({ success: true, pool: [] });
+            return;
+          }
+        }
+
+        let query = supabase
           .from('tickets')
           .select(
             'id,organization_id,organization_name,ticket_code,category,os_type,service_tier,priority,status,payment_status,assigned_to,assigned_technician_id,anonymized_at,client_no_show_count,is_repeat_no_show,created_at'
@@ -2536,8 +2559,13 @@ export function createTicketRouter({
           .is('assigned_technician_id', null)
           .is('anonymized_at', null)
           .eq('status', 'ready_to_connect')
-          .eq('payment_status', 'authorized')
-          .order('created_at', { ascending: true });
+          .eq('payment_status', 'authorized');
+
+        if (allowedOrgIds) {
+          query = query.in('organization_id', allowedOrgIds);
+        }
+
+        const { data, error } = await query.order('created_at', { ascending: true });
 
         if (error) {
           res.status(500).json({
@@ -3297,7 +3325,9 @@ export function createTicketRouter({
             return;
           }
           const updated = await loadTicketByCodeOrId(ticket.ticket_code);
-          res.json({ success: true, ticket: updated ?? claimedRow });
+          const rawClaimed = (updated ?? claimedRow) as Record<string, unknown>;
+          const { client_session_token: _omitToken, ...safeClaimedTicket } = rawClaimed;
+          res.json({ success: true, ticket: safeClaimedTicket });
           return;
         }
 
@@ -3326,7 +3356,8 @@ export function createTicketRouter({
           created_at: nowIso,
         });
 
-        res.json({ success: true, ticket });
+        const { client_session_token: _omitSandboxToken, ...safeSandboxTicket } = ticket;
+        res.json({ success: true, ticket: safeSandboxTicket });
       } catch {
         res.status(500).json({
           success: false,

@@ -11,6 +11,7 @@ import {
 } from 'recharts';
 import { DollarSign, BarChart3 } from 'lucide-react';
 import type { SupportTicket, TechnicianPayoutRecord } from '../../types/support';
+import type { OrganizationRole } from '../../utils/rbac';
 import { getServiceTierPriceUsd } from '../../utils/ticketLogic';
 import { useBusinessConfig } from '../../hooks/useBusinessConfig';
 import { getConfiguredTierPriceUsd, computeNetCommissionBreakdown, getConfiguredCommissionTier } from '../../config/businessConfig';
@@ -18,6 +19,7 @@ import { getConfiguredTierPriceUsd, computeNetCommissionBreakdown, getConfigured
 interface TechnicianEarningsChartProps {
   tickets: SupportTicket[];
   payouts?: TechnicianPayoutRecord[];
+  operatorRole?: OrganizationRole;
 }
 
 type TimeRangeOption = '7d' | '30d' | '90d' | 'all';
@@ -25,7 +27,9 @@ type TimeRangeOption = '7d' | '30d' | '90d' | 'all';
 export function TechnicianEarningsChart({
   tickets,
   payouts = [],
+  operatorRole = 'technician',
 }: TechnicianEarningsChartProps) {
+  const isTechnicianView = operatorRole === 'technician';
   const [timeRange, setTimeRange] = useState<TimeRangeOption>('30d');
   const businessConfig = useBusinessConfig();
 
@@ -92,7 +96,7 @@ export function TechnicianEarningsChart({
       existing.count += 1;
     }
 
-    if (bucketMap.size === 0) {
+    if (bucketMap.size === 0 && !isTechnicianView) {
       const demoDate = new Date();
       const key = demoDate.toISOString().slice(0, 10);
       bucketMap.set(key, {
@@ -107,7 +111,7 @@ export function TechnicianEarningsChart({
 
     const rows = Array.from(bucketMap.values()).sort((a, b) => a.timestamp - b.timestamp);
     return rows;
-  }, [tickets, timeRange, businessConfig]);
+  }, [tickets, timeRange, businessConfig, isTechnicianView]);
 
   const totals = useMemo(() => {
     return chartData.reduce(
@@ -133,10 +137,14 @@ export function TechnicianEarningsChart({
           </span>
           <div>
             <h3 className="text-base font-bold text-[#0F172A]">
-              Comparativa de Ingresos Brutos vs. Netos
+              {isTechnicianView
+                ? 'Evolución de Mis Ganancias Estimadas'
+                : 'Comparativa de Ingresos Brutos vs. Netos'}
             </h3>
             <p className="text-xs text-[#64748B]">
-              Evolución financiera de servicios técnicos remotos
+              {isTechnicianView
+                ? 'Resumen exclusivo de tus casos asignados y resueltos'
+                : 'Evolución financiera de servicios técnicos remotos'}
             </p>
           </div>
         </div>
@@ -177,91 +185,127 @@ export function TechnicianEarningsChart({
       </div>
 
       {/* Summary KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E9F2]">
-          <p className="text-[11px] font-medium text-[#64748B]">Ingresos Brutos Totales</p>
-          <p className="font-display text-lg font-bold text-[#0F172A] mt-1 tabular-nums flex items-center gap-1">
-            <DollarSign className="w-4 h-4 text-[#2563EB]" aria-hidden="true" />
-            {totals.gross.toFixed(2)} USD
-          </p>
+      {isTechnicianView ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E9F2]">
+            <p className="text-[11px] font-medium text-[#64748B]">Mi Pago Neto Estimado</p>
+            <p className="font-display text-lg font-bold text-[#1D4ED8] mt-1 tabular-nums flex items-center gap-1">
+              <DollarSign className="w-4 h-4 text-[#1D4ED8]" aria-hidden="true" />
+              {totals.payout.toFixed(2)} USD
+            </p>
+          </div>
+          <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E9F2]">
+            <p className="text-[11px] font-medium text-[#64748B]">Casos en el Periodo</p>
+            <p className="font-display text-lg font-bold text-[#0F172A] mt-1 tabular-nums">
+              {totals.count}
+            </p>
+          </div>
         </div>
-        <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E9F2]">
-          <p className="text-[11px] font-medium text-[#64748B]">Ingreso Neto (Distribuible)</p>
-          <p className="font-display text-lg font-bold text-[#059669] mt-1 tabular-nums flex items-center gap-1">
-            <DollarSign className="w-4 h-4 text-[#059669]" aria-hidden="true" />
-            {totals.net.toFixed(2)} USD
-          </p>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E9F2]">
+            <p className="text-[11px] font-medium text-[#64748B]">Ingresos Brutos Totales</p>
+            <p className="font-display text-lg font-bold text-[#0F172A] mt-1 tabular-nums flex items-center gap-1">
+              <DollarSign className="w-4 h-4 text-[#2563EB]" aria-hidden="true" />
+              {totals.gross.toFixed(2)} USD
+            </p>
+          </div>
+          <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E9F2]">
+            <p className="text-[11px] font-medium text-[#64748B]">Ingreso Neto (Distribuible)</p>
+            <p className="font-display text-lg font-bold text-[#059669] mt-1 tabular-nums flex items-center gap-1">
+              <DollarSign className="w-4 h-4 text-[#059669]" aria-hidden="true" />
+              {totals.net.toFixed(2)} USD
+            </p>
+          </div>
+          <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E9F2]">
+            <p className="text-[11px] font-medium text-[#64748B]">Pago Neto Técnico Estimado</p>
+            <p className="font-display text-lg font-bold text-[#1D4ED8] mt-1 tabular-nums flex items-center gap-1">
+              <DollarSign className="w-4 h-4 text-[#1D4ED8]" aria-hidden="true" />
+              {totals.payout.toFixed(2)} USD
+            </p>
+          </div>
         </div>
-        <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E9F2]">
-          <p className="text-[11px] font-medium text-[#64748B]">Pago Neto Técnico Estimado</p>
-          <p className="font-display text-lg font-bold text-[#1D4ED8] mt-1 tabular-nums flex items-center gap-1">
-            <DollarSign className="w-4 h-4 text-[#1D4ED8]" aria-hidden="true" />
-            {totals.payout.toFixed(2)} USD
-          </p>
-        </div>
-      </div>
+      )}
 
       {/* Recharts Bar Chart Container */}
-      <div className="w-full h-[280px] sm:h-[320px] pt-4">
-        <ResponsiveContainer width="100%" height="100%">
-          <BarChart
-            data={chartData}
-            margin={{ top: 10, right: 10, left: -10, bottom: 0 }}
-          >
-            <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
-            <XAxis
-              dataKey="label"
-              stroke="#64748B"
-              fontSize={11}
-              tickLine={false}
-              axisLine={{ stroke: '#E2E8F0' }}
-            />
-            <YAxis
-              stroke="#64748B"
-              fontSize={11}
-              tickLine={false}
-              axisLine={{ stroke: '#E2E8F0' }}
-              tickFormatter={(val) => `$${val}`}
-            />
-            <Tooltip
-              formatter={(value: number | string | ReadonlyArray<number | string> | undefined) => [
-                `$${Number(Array.isArray(value) ? value[0] : (value ?? 0)).toFixed(2)} USD`,
-                '',
-              ]}
-              contentStyle={{
-                backgroundColor: '#0F172A',
-                border: 'none',
-                borderRadius: '12px',
-                color: '#FFFFFF',
-                fontSize: '12px',
-                padding: '10px 14px',
-                boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.25)',
-              }}
-              itemStyle={{ color: '#E2E8F0', padding: '2px 0' }}
-            />
-            <Legend
-              wrapperStyle={{ fontSize: '12px', paddingTop: '12px' }}
-              formatter={(value) => (
-                <span className="text-slate-700 font-medium">{value}</span>
+      {isTechnicianView && chartData.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-slate-200 bg-[#F8FAFC] px-4 py-10 text-center text-xs text-slate-600">
+          Aún no tienes casos asignados con liquidación registrada en este periodo.
+        </div>
+      ) : (
+        <div className="w-full h-[280px] sm:h-[320px] pt-4">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart
+              data={chartData}
+              margin={{ top: 10, right: 10, left: -10, bottom: 0 }}
+            >
+              <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
+              <XAxis
+                dataKey="label"
+                stroke="#64748B"
+                fontSize={11}
+                tickLine={false}
+                axisLine={{ stroke: '#E2E8F0' }}
+              />
+              <YAxis
+                stroke="#64748B"
+                fontSize={11}
+                tickLine={false}
+                axisLine={{ stroke: '#E2E8F0' }}
+                tickFormatter={(val) => `$${val}`}
+              />
+              <Tooltip
+                formatter={(value: number | string | ReadonlyArray<number | string> | undefined) => [
+                  `$${Number(Array.isArray(value) ? value[0] : (value ?? 0)).toFixed(2)} USD`,
+                  '',
+                ]}
+                contentStyle={{
+                  backgroundColor: '#0F172A',
+                  border: 'none',
+                  borderRadius: '12px',
+                  color: '#FFFFFF',
+                  fontSize: '12px',
+                  padding: '10px 14px',
+                  boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.25)',
+                }}
+                itemStyle={{ color: '#E2E8F0', padding: '2px 0' }}
+              />
+              <Legend
+                wrapperStyle={{ fontSize: '12px', paddingTop: '12px' }}
+                formatter={(value) => (
+                  <span className="text-slate-700 font-medium">{value}</span>
+                )}
+              />
+              {isTechnicianView ? (
+                <Bar
+                  dataKey="technicianPayoutUsd"
+                  name="Mi Pago Neto ($)"
+                  fill="#2563EB"
+                  radius={[6, 6, 0, 0]}
+                  maxBarSize={40}
+                />
+              ) : (
+                <>
+                  <Bar
+                    dataKey="grossUsd"
+                    name="Ingresos Brutos ($)"
+                    fill="#2563EB"
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={40}
+                  />
+                  <Bar
+                    dataKey="netUsd"
+                    name="Ingreso Neto ($)"
+                    fill="#10B981"
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={40}
+                  />
+                </>
               )}
-            />
-            <Bar
-              dataKey="grossUsd"
-              name="Ingresos Brutos ($)"
-              fill="#2563EB"
-              radius={[6, 6, 0, 0]}
-              maxBarSize={40}
-            />
-            <Bar
-              dataKey="netUsd"
-              name="Ingreso Neto ($)"
-              fill="#10B981"
-              radius={[6, 6, 0, 0]}
-              maxBarSize={40}
-            />
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import type express from 'express';
+import { createHash } from 'node:crypto';
 import {
   getSupabaseAdmin,
   isValidUuid,
@@ -6,7 +7,70 @@ import {
   type ServerAppDeps,
   type ServerOperatorRole,
 } from './config.ts';
-import { pushServerTelemetry, serverTelemetryMetrics } from './telemetry.ts';
+import {
+  pushServerTelemetry,
+  serverTelemetryMetrics,
+  trackActiveOperator,
+  trackDbOperation,
+} from './telemetry.ts';
+
+const OPERATOR_AUTH_CACHE_TTL_MS = 30_000;
+const OPERATOR_AUTH_CACHE_MAX_ENTRIES = 500;
+
+interface CachedOperatorAuth {
+  operator: { userId: string; role: ServerOperatorRole };
+  expiresAtMs: number;
+}
+
+const operatorAuthCache = new Map<string, CachedOperatorAuth>();
+
+function buildOperatorAuthCacheKey(bearerToken: string, orgId?: string): string {
+  return createHash('sha256')
+    .update(`${bearerToken}|${orgId ?? ''}`)
+    .digest('hex');
+}
+
+function getCachedOperatorAuth(
+  cacheKey: string,
+  nowMs = Date.now()
+): { userId: string; role: ServerOperatorRole } | null {
+  const entry = operatorAuthCache.get(cacheKey);
+  if (!entry) return null;
+  if (entry.expiresAtMs <= nowMs) {
+    operatorAuthCache.delete(cacheKey);
+    return null;
+  }
+  return entry.operator;
+}
+
+function setCachedOperatorAuth(
+  cacheKey: string,
+  operator: { userId: string; role: ServerOperatorRole },
+  nowMs = Date.now()
+): void {
+  if (operatorAuthCache.size >= OPERATOR_AUTH_CACHE_MAX_ENTRIES) {
+    const firstKey = operatorAuthCache.keys().next().value;
+    if (firstKey !== undefined) {
+      operatorAuthCache.delete(firstKey);
+    }
+  }
+  operatorAuthCache.set(cacheKey, {
+    operator,
+    expiresAtMs: nowMs + OPERATOR_AUTH_CACHE_TTL_MS,
+  });
+}
+
+export function invalidateOperatorAuthCache(userId?: string): void {
+  if (!userId) {
+    operatorAuthCache.clear();
+    return;
+  }
+  for (const [key, entry] of operatorAuthCache.entries()) {
+    if (entry.operator.userId === userId) {
+      operatorAuthCache.delete(key);
+    }
+  }
+}
 
 export async function resolveOperatorFromRequest(
   req: express.Request,
@@ -68,8 +132,22 @@ export async function resolveOperatorFromRequest(
     };
   }
 
+  const normalizedOrgId = isValidUuid(orgIdRaw) ? orgIdRaw.trim() : undefined;
+  const authCacheKey = buildOperatorAuthCacheKey(bearerToken, normalizedOrgId);
+  const cachedOperator = getCachedOperatorAuth(authCacheKey);
+  if (cachedOperator) {
+    return { ok: true, operator: cachedOperator };
+  }
+
   try {
+    const authStart = process.hrtime.bigint();
     const { data: userData, error: userError } = await supabase.auth.getUser(bearerToken);
+    trackDbOperation({
+      kind: 'read',
+      target: 'auth.getUser',
+      ok: !userError,
+      latencyMs: Number(process.hrtime.bigint() - authStart) / 1_000_000,
+    });
     const userId = userData?.user?.id;
     if (userError || !userId) {
       return {
@@ -89,7 +167,14 @@ export async function resolveOperatorFromRequest(
       memberQuery = memberQuery.eq('organization_id', orgIdRaw.trim());
     }
 
-    const { data: memberships } = await memberQuery.limit(5);
+    const memberStart = process.hrtime.bigint();
+    const { data: memberships, error: memberError } = await memberQuery.limit(5);
+    trackDbOperation({
+      kind: 'read',
+      target: 'organization_members',
+      ok: !memberError,
+      latencyMs: Number(process.hrtime.bigint() - memberStart) / 1_000_000,
+    });
     if (memberships && memberships.length > 0) {
       const activeMembership = memberships.find((m) => m.status === 'active');
       if (!activeMembership) {
@@ -107,17 +192,19 @@ export async function resolveOperatorFromRequest(
         };
       }
       const memberRole = activeMembership.role as ServerOperatorRole;
+      const resolvedOperator: { userId: string; role: ServerOperatorRole } = {
+        userId,
+        role:
+          memberRole === 'owner' ||
+          memberRole === 'admin' ||
+          memberRole === 'supervisor'
+            ? memberRole
+            : 'technician',
+      };
+      setCachedOperatorAuth(authCacheKey, resolvedOperator);
       return {
         ok: true,
-        operator: {
-          userId,
-          role:
-            memberRole === 'owner' ||
-            memberRole === 'admin' ||
-            memberRole === 'supervisor'
-              ? memberRole
-              : 'technician',
-        },
+        operator: resolvedOperator,
       };
     }
 
@@ -128,7 +215,12 @@ export async function resolveOperatorFromRequest(
       .maybeSingle();
 
     if (profile?.role === 'admin') {
-      return { ok: true, operator: { userId, role: 'owner' } };
+      const resolvedOwner: { userId: string; role: ServerOperatorRole } = {
+        userId,
+        role: 'owner',
+      };
+      setCachedOperatorAuth(authCacheKey, resolvedOwner);
+      return { ok: true, operator: resolvedOwner };
     }
 
     serverTelemetryMetrics.rbacDeniedCount += 1;
@@ -195,6 +287,7 @@ export function buildRequireOperatorAuth(deps?: ServerAppDeps) {
       return;
     }
     (req as OperatorAuthedRequest).operator = authResult.operator;
+    trackActiveOperator(authResult.operator.userId, authResult.operator.role);
     next();
   };
 }

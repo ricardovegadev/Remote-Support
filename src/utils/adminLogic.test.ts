@@ -845,4 +845,57 @@ test('Danger Zone TDD 8: platform full reset enforces strict owner/admin active 
   assert.ok(result.preservedAuthKeys.includes('sb-proj-auth-token'));
 });
 
+test('Slice B & C: technician RBAC blocks global analytics:view and Dev Docs enforces 4 segmented scopes', async () => {
+  const {
+    DEFAULT_RBAC_MATRIX,
+    canAccessDevDocsSection,
+    canAccessSection,
+    hasPermission,
+  } = await import('./rbac');
+
+  // Slice B: technician must NOT have global analytics:view; owner/admin/supervisor keep it
+  assert.equal(DEFAULT_RBAC_MATRIX.technician.includes('analytics:view'), false);
+  assert.equal(hasPermission('technician', 'analytics:view'), false);
+  assert.equal(canAccessSection('technician', 'analytics'), false);
+  assert.equal(hasPermission('owner', 'analytics:view'), true);
+  assert.equal(hasPermission('admin', 'analytics:view'), true);
+  assert.equal(hasPermission('supervisor', 'analytics:view'), true);
+
+  // Slice C: canAccessDevDocsSection enforces least-privilege across all 4 scopes
+  const allSections = [
+    'architecture',
+    'env_vars',
+    'api_contracts',
+    'database_rls',
+    'frontend_ui',
+    'memory_docs',
+    'permissions_matrix',
+  ] as const;
+
+  for (const sec of allSections) {
+    assert.equal(canAccessDevDocsSection('full_owner', sec), true);
+  }
+
+  // dev_backend: architecture, env_vars, api_contracts, memory_docs, permissions_matrix (no frontend_ui, no database_rls)
+  assert.equal(canAccessDevDocsSection('dev_backend', 'architecture'), true);
+  assert.equal(canAccessDevDocsSection('dev_backend', 'env_vars'), true);
+  assert.equal(canAccessDevDocsSection('dev_backend', 'api_contracts'), true);
+  assert.equal(canAccessDevDocsSection('dev_backend', 'frontend_ui'), false);
+  assert.equal(canAccessDevDocsSection('dev_backend', 'database_rls'), false);
+
+  // dev_frontend: architecture, frontend_ui, api_contracts, memory_docs, permissions_matrix (no env_vars, no database_rls)
+  assert.equal(canAccessDevDocsSection('dev_frontend', 'architecture'), true);
+  assert.equal(canAccessDevDocsSection('dev_frontend', 'frontend_ui'), true);
+  assert.equal(canAccessDevDocsSection('dev_frontend', 'api_contracts'), true);
+  assert.equal(canAccessDevDocsSection('dev_frontend', 'env_vars'), false);
+  assert.equal(canAccessDevDocsSection('dev_frontend', 'database_rls'), false);
+
+  // dev_db: architecture, database_rls, env_vars, memory_docs, permissions_matrix (no frontend_ui, no api_contracts)
+  assert.equal(canAccessDevDocsSection('dev_db', 'architecture'), true);
+  assert.equal(canAccessDevDocsSection('dev_db', 'database_rls'), true);
+  assert.equal(canAccessDevDocsSection('dev_db', 'env_vars'), true);
+  assert.equal(canAccessDevDocsSection('dev_db', 'frontend_ui'), false);
+  assert.equal(canAccessDevDocsSection('dev_db', 'api_contracts'), false);
+});
+
 

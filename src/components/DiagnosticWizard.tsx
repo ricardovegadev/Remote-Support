@@ -120,6 +120,13 @@ const OS_SELECTOR_OPTIONS: Array<{
   { value: 'Mobile', label: 'Mobile', subtitle: 'Android / iOS', icon: Smartphone },
 ];
 
+function normalizeCanonicalOneTimeTier(tier: ServiceTier): ServiceTier {
+  if (tier === 'Express $15') return 'session_30';
+  if (tier === 'Optimización $29') return 'session_50';
+  if (tier === 'Avanzado $39') return 'session_60';
+  return tier;
+}
+
 function getQuickOptionsForQuestion(question: string, lang: SupportedLanguage): readonly string[] {
   const copy = PUBLIC_COPY[lang].wizard;
   const lower = question.toLowerCase();
@@ -337,8 +344,10 @@ export function DiagnosticWizard({
         Boolean(draft.userLockedTier) ||
         Boolean(lockedTierOverride);
       const suggestedTier = shouldPreserveSelectedTier
-        ? draft.serviceTier
-        : triage.suggestedTier || getSuggestedTierForCategory(resolvedCategory);
+        ? normalizeCanonicalOneTimeTier(draft.serviceTier)
+        : normalizeCanonicalOneTimeTier(
+            triage.suggestedTier || getSuggestedTierForCategory(resolvedCategory)
+          );
 
       onChangeDraft({
         step: 1,
@@ -429,8 +438,8 @@ export function DiagnosticWizard({
       Boolean(draft.userLockedTier) ||
       Boolean(lockedTierOverride);
     const resolvedTier = shouldPreserveSelectedTier
-      ? draft.serviceTier
-      : quickRes.suggestedTier;
+      ? normalizeCanonicalOneTimeTier(draft.serviceTier)
+      : normalizeCanonicalOneTimeTier(quickRes.suggestedTier);
 
     setChatTurns([]);
     setAiQuestionAnswers({});
@@ -761,7 +770,7 @@ export function DiagnosticWizard({
                   type="button"
                   data-testid="direct-escalate-button"
                   onClick={handleEscalateToSpecialist}
-                  className="inline-flex items-center gap-1.5 pl-1 pr-2.5 md:pl-1.5 md:pr-3.5 py-1 md:py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-[11px] md:text-xs font-semibold text-[#0B192C] shadow-2xs transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                  className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 pl-1.5 pr-2.5 md:pl-1.5 md:pr-3.5 py-1 md:py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-[11px] md:text-xs font-semibold text-[#0B192C] shadow-2xs transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
                 >
                   <img
                     src={heroWarmSpecialistImg}
@@ -792,7 +801,7 @@ export function DiagnosticWizard({
                 onClick={handleResetConversation}
                 aria-label={t.resetAria}
                 title={t.resetAria}
-                className="p-1.5 md:p-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-[#0B192C] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                className="min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] inline-flex items-center justify-center p-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-[#0B192C] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
               >
                 <RotateCcw className="w-3.5 h-3.5 md:w-4 md:h-4" aria-hidden="true" />
               </button>
@@ -882,7 +891,7 @@ export function DiagnosticWizard({
                             onChangeDraft({ operatingSystem: os.value });
                           }
                         }}
-                        className={`inline-flex flex-row items-center justify-center gap-1 md:gap-2 px-1.5 py-1.5 min-h-[34px] md:min-h-0 md:px-3 md:py-2 rounded-xl border text-[11px] md:text-xs font-semibold transition-all duration-150 ${
+                        className={`inline-flex flex-row items-center justify-center gap-1 md:gap-2 px-1.5 py-1.5 min-h-[44px] md:min-h-[36px] md:px-3 md:py-2 rounded-xl border text-[11px] md:text-xs font-semibold transition-all duration-150 ${
                           isDisabled
                             ? 'opacity-50 cursor-not-allowed bg-slate-100 text-slate-400 border-slate-200'
                             : isActive
@@ -984,7 +993,7 @@ export function DiagnosticWizard({
                           setQuickReplyInlineMsg(null);
                           setSelfSolved(false);
                         }}
-                        className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:border-[#2563EB] text-[11px] font-semibold text-[#0B1528] hover:text-[#2563EB] transition-colors shrink-0"
+                        className="min-h-[44px] sm:min-h-[32px] px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:border-[#2563EB] text-[11px] font-semibold text-[#0B1528] hover:text-[#2563EB] transition-colors shrink-0"
                       >
                         {t.switchIssueBtn}
                       </button>
@@ -1034,7 +1043,7 @@ export function DiagnosticWizard({
                                 key={reply.id}
                                 type="button"
                                 onClick={() => handleStructuredQuickReply(reply.id)}
-                                className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                                className={`min-h-[44px] sm:min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
                                   isSelected
                                     ? 'bg-[#0B1528] border-[#0B1528] text-white'
                                     : 'bg-white border-slate-300 text-[#0B1528] hover:border-[#2563EB] hover:text-[#1D4ED8]'
@@ -1090,7 +1099,7 @@ export function DiagnosticWizard({
                           type="button"
                           data-testid="escalate-to-step3-button"
                           onClick={handleEscalateToSpecialist}
-                          className="cta-arrow-shift w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold shadow-sm active:scale-[0.98] transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                          className="cta-arrow-shift w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold shadow-sm active:scale-[0.98] transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
                         >
                           <span>
                             {t.continueWithSpecialist} · {localActivePrice.compact}
@@ -1122,7 +1131,7 @@ export function DiagnosticWizard({
                                 void executeAiTriage(opt.symptom, effectiveCategory);
                               }
                             }}
-                            className="relative overflow-hidden w-full min-h-[40px] md:min-h-0 rounded-xl md:rounded-2xl border border-slate-200/90 hover:border-[#2563EB] bg-white hover:bg-blue-50/40 shadow-2xs md:hover:shadow-sm px-2.5 py-2 md:px-4 md:py-3.5 flex items-center justify-between gap-2 md:gap-3 text-left transition-all duration-150 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                            className="relative overflow-hidden w-full min-h-[44px] md:min-h-0 rounded-xl md:rounded-2xl border border-slate-200/90 hover:border-[#2563EB] bg-white hover:bg-blue-50/40 shadow-2xs md:hover:shadow-sm px-2.5 py-2 md:px-4 md:py-3.5 flex items-center justify-between gap-2 md:gap-3 text-left transition-all duration-150 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
                           >
                             {/* Mobile: discreet corner watermark icon (zero extra card height) */}
                             <OptIcon
@@ -1566,7 +1575,7 @@ export function DiagnosticWizard({
                         type="submit"
                         aria-label={t.sendAria}
                         disabled={aiLoading || composerText.trim().length === 0}
-                        className="w-8 h-8 md:w-9 md:h-9 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-slate-200 disabled:text-slate-500 text-white flex items-center justify-center shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                        className="w-11 h-11 md:w-9 md:h-9 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-slate-200 disabled:text-slate-500 text-white flex items-center justify-center shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
                       >
                         {aiLoading ? (
                           <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />

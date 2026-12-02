@@ -122,7 +122,8 @@ export function CookieConsentBanner({
               <p className="text-[11px] sm:text-xs text-slate-700 leading-tight truncate sm:whitespace-normal">
                 <strong className="text-[#0B192C]">{t.essentialStrong}</strong>{' '}
                 <span className="hidden sm:inline">
-                  {t.essentialRest} <span className="font-mono text-[11px]">/sesion/RS-XXXX</span>
+                  {t.essentialRest}{' '}
+                  {language === 'en' ? 'your secure support room' : 'tu sala de soporte'}
                   {t.noTracking}
                 </span>{' '}
                 <button

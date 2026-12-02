@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import { CookieConsentBanner } from './components/CookieConsentBanner';
 import {
   DiagnosticWizard,
@@ -426,7 +427,8 @@ export default function App() {
       if (!authRes.ok || !authRes.ticket) {
         setRoomAccessState('denied');
         setRoomAccessError(
-          authRes.error ?? 'Acceso denegado: se requiere el token privado válido de esta sala.'
+          authRes.error ??
+            'No pudimos validar el enlace privado de esta sala. Abre el enlace completo que recibiste en tu correo o busca tu ticket con tu código.'
         );
         return;
       }
@@ -812,7 +814,7 @@ export default function App() {
     const resolvedTier: ServiceTier =
       serviceTier ??
       (billingMode === 'one_time' && wizardDraft.serviceTier.startsWith('Pyme')
-        ? 'Express $15'
+        ? 'session_30'
         : wizardDraft.serviceTier);
     trackBehaviorEvent({
       route: '/',
@@ -1019,7 +1021,7 @@ export default function App() {
           refreshed.error ??
             (isOperatorPortal
               ? 'El pago aún figura pendiente en el servidor. El cliente debe completar el checkout antes de iniciar la sesión.'
-              : 'El pago aún no aparece confirmado por el webhook en el servidor. Intenta verificar nuevamente en unos segundos.')
+              : 'Tu pago aún se está confirmando con la pasarela. Intenta verificar nuevamente en unos segundos.')
         );
         return false;
       }
@@ -1033,7 +1035,7 @@ export default function App() {
       getTicketScope(ticketId)
     );
     if (!result.ok) {
-      setPersistenceError(result.error ?? 'El pago aún no está confirmado por webhook.');
+      setPersistenceError(result.error ?? 'Tu pago aún está en proceso de confirmación.');
       return false;
     }
     setPersistenceError(null);
@@ -3175,13 +3177,21 @@ export default function App() {
 
         {activeView === 'connection_room' && (
           roomAccessState === 'checking' || (!activeTicket && isHydratingSession) ? (
-            <section className="py-16 bg-[#F8FAFC] min-h-[calc(100vh-12rem)]">
+            <section
+              role="status"
+              aria-live="polite"
+              className="py-16 bg-[#F8FAFC] min-h-[calc(100vh-12rem)]"
+            >
               <div className="max-w-xl mx-auto px-4 text-center space-y-3 bg-white border border-slate-200 rounded-xl p-8">
+                <Loader2
+                  className="w-6 h-6 animate-spin text-[#2563EB] mx-auto"
+                  aria-hidden="true"
+                />
                 <p className="text-sm font-semibold text-[#0B192C]">
-                  Verificando autorización de la Sala {activeTicketCode}...
+                  Abriendo tu Sala Segura {activeTicketCode}...
                 </p>
                 <p className="text-xs text-slate-600">
-                  Validando el token privado de sesión en el servidor.
+                  Verificando el acceso privado a tu solicitud de soporte.
                 </p>
               </div>
             </section>
@@ -3242,21 +3252,37 @@ export default function App() {
             >
               <div className="max-w-xl mx-auto px-4 text-center space-y-4 bg-white border border-slate-200 rounded-xl p-8">
                 <h1 className="text-lg font-bold text-[#0B192C]">
-                  Acceso denegado · Token de sala inválido o faltante
+                  No pudimos abrir tu Sala de Conexión
                 </h1>
                 <p className="text-xs text-slate-600 leading-relaxed">
                   {roomAccessError ??
-                    `No se pudo verificar el token privado para la sala ${activeTicketCode ?? 'solicitada'}. Abre el enlace completo enviado a tu correo o inicia una nueva solicitud.`}
+                    `El enlace de acceso para la solicitud ${activeTicketCode ?? ''} no es válido o expiró. Abre el enlace completo enviado a tu correo, ingresa otro código o inicia una nueva solicitud.`}
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
                   <button
                     type="button"
+                    onClick={() => setTicketLookupOpen(true)}
+                    className="min-h-[44px] px-4 py-2 text-xs font-semibold text-[#0B192C] bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors"
+                  >
+                    Ingresar otro código
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleResetToNewTicket}
-                    className="px-4 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors"
+                    className="min-h-[44px] px-4 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors"
                   >
                     Volver al Portal de Clientes
                   </button>
                 </div>
+                <p className="text-[11px] text-slate-500 pt-1">
+                  ¿Necesitas ayuda? Escríbenos a{' '}
+                  <a
+                    href="mailto:soporte@remotesupport365.com"
+                    className="font-semibold text-[#2563EB] hover:underline"
+                  >
+                    soporte@remotesupport365.com
+                  </a>
+                </p>
               </div>
             </section>
           )
