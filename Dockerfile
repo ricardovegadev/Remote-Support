@@ -16,7 +16,8 @@ COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY . .
-RUN npm run build
+RUN npm run build \
+  && npx esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server.mjs
 
 FROM node:24-slim AS runner
 WORKDIR /app
@@ -29,10 +30,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
 COPY --from=builder /app/dist ./dist
-COPY server.ts ./server.ts
-COPY src/server ./src/server
-COPY src/utils/techEvaluation.ts ./src/utils/techEvaluation.ts
-COPY src/types ./src/types
+COPY --from=builder /app/server.mjs ./server.mjs
 
 USER node
 EXPOSE 8080
@@ -40,4 +38,4 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
-CMD ["node", "server.ts"]
+CMD ["node", "server.mjs"]
