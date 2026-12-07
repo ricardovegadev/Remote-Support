@@ -17,7 +17,7 @@
     "factory:gate": "node scripts/factory-risk-gate.mjs"
   },
   "dependencies": {
-    "@google/genai": "^2.4.0",
+    "@google/genai": "^3.7.0",
     "@sentry/react": "^11.18.0",
     "@supabase/supabase-js": "^2.119.0",
     "dotenv": "^17.2.3",
